@@ -379,9 +379,8 @@ export class InspectorViewportController {
       mat.needsUpdate = true;
     }
 
-    // Preserve authentic original colors on all untouched devices; highlight only the actively hovered device
+    // Preserve authentic original colors on all devices without blue/yellow emissive tinting
     for (const sub of this.unit.subComponents) {
-      const isHovered = this.hoveredComponentId !== null && sub.componentId === this.hoveredComponentId;
       sub.group.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (!mesh.isMesh || mesh.userData.isWaveEffect) return;
@@ -394,13 +393,8 @@ export class InspectorViewportController {
           if (!orig) return;
           const std = m as THREE.MeshStandardMaterial;
           if (!std || !std.emissive || std.emissiveMap) return;
-          if (isHovered) {
-            std.emissive.setHex(0x38bdf8);
-            std.emissiveIntensity = 0.22;
-          } else {
-            std.emissive.setHex(orig.hex);
-            std.emissiveIntensity = orig.intensity;
-          }
+          std.emissive.setHex(orig.hex);
+          std.emissiveIntensity = orig.intensity;
         });
       });
     }

@@ -2438,7 +2438,7 @@ export function applyDissectionRuntimeVisuals(
           }
         }
 
-        // Preserve emissive maps (live screens), otherwise tint selection/fault cleanly
+        // Preserve emissive maps (live screens); keep original colors unless explicitly clicked or in fault/warning
         if (!mat.emissiveMap) {
           if (isFault) {
             const pulse = 0.35 + Math.abs(Math.sin(elapsed * 6.5)) * 0.45;
@@ -2447,9 +2447,6 @@ export function applyDissectionRuntimeVisuals(
           } else if (isSelected) {
             mat.emissive.setHex(0xffdb00);
             mat.emissiveIntensity = 0.22;
-          } else if (isHovered) {
-            mat.emissive.setHex(0xffdb00);
-            mat.emissiveIntensity = 0.16 + Math.sin(elapsed * 6.5) * 0.05;
           } else if (isWarning) {
             mat.emissive.setHex(0xf59e0b);
             mat.emissiveIntensity = 0.18;

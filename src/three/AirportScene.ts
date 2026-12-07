@@ -64,6 +64,22 @@ interface CollisionBox {
   maxZ: number;
 }
 
+interface CullableEntry {
+  object: THREE.Object3D;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+// Balanced view distance constants: clear near-to-mid visibility, gentle far-distance haze & high FPS
+const DAY_FOG_NEAR = 18.0;
+const DAY_FOG_FAR = 56.0;
+const NIGHT_FOG_NEAR = 16.0;
+const NIGHT_FOG_FAR = 50.0;
+const CAMERA_FAR_CLIP = 72.0;
+const MAX_INTERACT_DIST = 34.0;
+
 // Pre-allocated vectors for zero-GC animation loop
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
@@ -144,6 +160,15 @@ export class AirportSceneController {
   private pasBroadcastMode: PasBroadcastMode | 'idle' = 'idle';
   private entranceGate: WalkInEntranceGateHandle | null = null;
   private serverRoomRacks: Built42UNetworkRack[] = [];
+  private baggageHallGroup: THREE.Group | null = null;
+  private serverRoomGroup: THREE.Group | null = null;
+
+  // Zero-GC distance culling & shadow frustum tracking for high FPS
+  private cullableEntries: CullableEntry[] = [];
+  private visibleInteractiveRoots: THREE.Object3D[] = [];
+  private lastCullCamPos = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private lastShadowAnchorX = Infinity;
+  private lastShadowAnchorZ = Infinity;
 
   // Day/Night & Room Lighting Switchboard state
   private hemiLight!: THREE.HemisphereLight;
@@ -183,12 +208,13 @@ export class AirportSceneController {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0xcbd9e8);
-    this.scene.fog = new THREE.FogExp2(0xcbd9e8, 0.011);
+    this.scene.fog = new THREE.Fog(0xcbd9e8, DAY_FOG_NEAR, DAY_FOG_FAR);
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.12, 160);
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.12, CAMERA_FAR_CLIP);
     this.camera.rotation.order = 'YXZ';
+    this.raycaster.far = MAX_INTERACT_DIST;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -197,7 +223,7 @@ export class AirportSceneController {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -285,36 +311,38 @@ export class AirportSceneController {
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfff7ed, 1.45);
-    this.keyLight.position.set(16, 26, 18);
+    this.keyLight.position.set(12, 22, 14);
     if (!this.isSoftwareGl) {
       this.keyLight.castShadow = true;
       this.keyLight.shadow.mapSize.set(1024, 1024);
-      this.keyLight.shadow.camera.left = -28;
-      this.keyLight.shadow.camera.right = 28;
-      this.keyLight.shadow.camera.top = 26;
-      this.keyLight.shadow.camera.bottom = -26;
+      // Balanced shadow frustum centered around camera for crisp foreground/midground shadows & high FPS
+      this.keyLight.shadow.camera.left = -20;
+      this.keyLight.shadow.camera.right = 20;
+      this.keyLight.shadow.camera.top = 20;
+      this.keyLight.shadow.camera.bottom = -20;
       this.keyLight.shadow.camera.near = 2;
-      this.keyLight.shadow.camera.far = 70;
+      this.keyLight.shadow.camera.far = 56;
       this.keyLight.shadow.bias = -0.0005;
       this.keyLight.shadow.normalBias = 0.02;
     }
     this.scene.add(this.keyLight);
+    this.scene.add(this.keyLight.target);
 
     this.fillLight = new THREE.DirectionalLight(0xbfdbfe, 0.55);
     this.fillLight.position.set(-18, 14, -14);
     this.scene.add(this.fillLight);
 
-    // Procedural Night Sky Starfield & Moon (toggled visible in Night Mode)
+    // Procedural Night Sky Starfield & Moon (tracks camera inside CAMERA_FAR_CLIP so stars stay crisp at Night)
     const skyGroup = new THREE.Group();
-    const starCount = 480;
+    const starCount = 360;
     const starPositions = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       // Deterministic pseudo-random distribution across upper sky hemisphere
       const u = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1);
       const v = Math.abs((Math.sin(i * 78.233) * 19341.1234) % 1);
       const theta = u * Math.PI * 2;
-      const phi = Math.acos(0.14 + v * 0.86); // strictly above horizon
-      const r = 112;
+      const phi = Math.acos(0.16 + v * 0.84); // strictly above horizon
+      const r = 58.0;
       starPositions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       starPositions[i * 3 + 1] = r * Math.cos(phi);
       starPositions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -323,22 +351,25 @@ export class AirportSceneController {
     starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
     const starMat = new THREE.PointsMaterial({
       color: 0xe2e8f0,
-      size: 0.72,
+      size: 0.48,
       sizeAttenuation: true,
       transparent: true,
       opacity: 0.9,
+      depthWrite: false,
       fog: false,
     });
     const stars = new THREE.Points(starGeo, starMat);
+    stars.renderOrder = -2;
 
-    // Soft glowing Moon positioned over the northern Makassar sky behind the Entrance Gate
+    // Soft glowing Moon positioned over the northern Makassar sky inside the sky dome radius
     const moonDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(3.4, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfef9c3, fog: false })
+      new THREE.CircleGeometry(2.1, 28),
+      new THREE.MeshBasicMaterial({ color: 0xfef9c3, depthWrite: false, fog: false })
     );
-    moonDisc.position.set(22, 34, -76);
+    moonDisc.position.set(14.5, 22.5, -49.5);
+    moonDisc.renderOrder = -1;
     const moonHalo = new THREE.Mesh(
-      new THREE.CircleGeometry(6.8, 32),
+      new THREE.CircleGeometry(4.2, 28),
       new THREE.MeshBasicMaterial({
         color: 0x93c5fd,
         transparent: true,
@@ -347,7 +378,8 @@ export class AirportSceneController {
         fog: false,
       })
     );
-    moonHalo.position.set(22, 34, -76.2);
+    moonHalo.position.set(14.5, 22.5, -49.7);
+    moonHalo.renderOrder = -2;
 
     skyGroup.add(stars, moonHalo, moonDisc);
     skyGroup.visible = false;
@@ -581,6 +613,7 @@ export class AirportSceneController {
     });
     this.scene.add(videoGroup);
     this.interactiveRoots.push(videoGroup);
+    this.registerCullable(videoGroup, 0, 2.5, 10.6, 4.2);
     this.collisionBoxes.push({ minX: -3.6, maxX: 3.6, minZ: 10.1, maxZ: 11.1 });
 
     // 5. Place Hero ElBan Equipment Systems (sys-bids is mounted overhead in buildBaggageClaimHall)
@@ -597,6 +630,7 @@ export class AirportSceneController {
       this.scene.add(built.root);
       this.equipmentUnits.set(sys.id, built);
       this.interactiveRoots.push(built.root);
+      this.registerCullable(built.root, sys.worldPosition.x, sys.worldPosition.y + 1.4, sys.worldPosition.z, 3.8);
 
       const halfX = sys.id === 'sys-fids-pas' ? 0.65 : sys.id === 'sys-pas' ? 1.55 : 1.5;
       const halfZ = sys.id === 'sys-fids-pas' ? 0.45 : sys.id === 'sys-pas' ? 0.78 : 1.3;
@@ -620,6 +654,7 @@ export class AirportSceneController {
     tocDesk.rotation.y = -0.82;
     this.scene.add(tocDesk);
     this.interactiveRoots.push(tocDesk);
+    this.registerCullable(tocDesk, 14.5, 1.1, 14.2, 3.2);
     this.collisionBoxes.push({ minX: 12.6, maxX: 16.4, minZ: 12.8, maxZ: 15.6 });
 
     // 8b. Distributed Terminal Surveillance Grid: Sony IPELA Fixed Bullet & Hikvision Fisheye in Every Corner
@@ -627,6 +662,9 @@ export class AirportSceneController {
 
     // 8c. Distributed 100V Public Address System (PAS / AAS) Speakers Across All 9 Terminal Zones
     this.buildDistributedPasSpeakers(maxAniso);
+
+    // 8d. Interior Side-Wall Cultural & Informational Displays Across the 6 Architectural Wall Bays (3 Left + 3 Right)
+    this.buildWallBayDisplays(maxAniso);
 
     // 9. Overhead Zone Wayfinding Signage for All Key Zones
     const signs: Array<{ title: string; sub: string; pos: [number, number, number]; rotY: number; color: string }> = [
@@ -652,6 +690,7 @@ export class AirportSceneController {
       board.position.set(s.pos[0], s.pos[1], s.pos[2]);
       board.rotation.y = s.rotY;
       this.scene.add(board);
+      this.registerCullable(board, s.pos[0], s.pos[1], s.pos[2], 2.4);
     }
   }
 
@@ -943,6 +982,7 @@ export class AirportSceneController {
       }
 
       extGroup.add(planterGroup);
+      this.registerCullable(planterGroup, px, 2.5, pz, 4.2);
       this.collisionBoxes.push({
         minX: px - 1.38,
         maxX: px + 1.38,
@@ -955,6 +995,7 @@ export class AirportSceneController {
     const bollardZs = [21.2, 24.8, 28.4];
     [-7.6, 7.6].forEach((bx) => {
       for (const bz of bollardZs) {
+        const bollardGroup = new THREE.Group();
         const bBase = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.06, 14), matCharcoalMetal);
         bBase.position.set(bx, 0.03, bz);
         const bBody = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.09, 0.72, 14), matCharcoalMetal);
@@ -964,7 +1005,9 @@ export class AirportSceneController {
         bGlow.position.set(bx, 0.84, bz);
         const bCap = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.05, 14), matCharcoalMetal);
         bCap.position.set(bx, 0.935, bz);
-        extGroup.add(bBase, bBody, bGlow, bCap);
+        bollardGroup.add(bBase, bBody, bGlow, bCap);
+        extGroup.add(bollardGroup);
+        this.registerCullable(bollardGroup, bx, 0.5, bz, 1.4);
       }
     });
 
@@ -973,6 +1016,7 @@ export class AirportSceneController {
     const matFlagBlue = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.55, side: THREE.DoubleSide });
     const matFlagGold = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.55, side: THREE.DoubleSide });
     [-16.2, 16.2].forEach((fx, i) => {
+      const poleGroup = new THREE.Group();
       const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.32, 0.35, 16), matPlanterStone);
       ped.position.set(fx, 0.175, 29.5);
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.085, 8.6, 14), matPole);
@@ -981,7 +1025,9 @@ export class AirportSceneController {
       finial.position.set(fx, 8.95, 29.5);
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 0.95), i === 0 ? matFlagBlue : matFlagGold);
       flag.position.set(fx + 0.85, 8.2, 29.5);
-      extGroup.add(ped, mast, finial, flag);
+      poleGroup.add(ped, mast, finial, flag);
+      extGroup.add(poleGroup);
+      this.registerCullable(poleGroup, fx, 4.5, 29.5, 4.8);
     });
 
     this.scene.add(extGroup);
@@ -1060,8 +1106,10 @@ export class AirportSceneController {
         o.userData.componentId = 'comp-bids-display';
       }
     });
+    this.baggageHallGroup = group;
     this.scene.add(group);
     this.interactiveRoots.push(group);
+    this.registerCullable(group, -12.8, 1.8, -7.5, 4.6);
     this.collisionBoxes.push({ minX: -15.3, maxX: -10.3, minZ: -10.0, maxZ: -5.0 });
   }
 
@@ -1123,8 +1171,10 @@ export class AirportSceneController {
     group.add(boschPasRack.group);
 
     group.userData.isMultiItemGroup = true;
+    this.serverRoomGroup = group;
     this.scene.add(group);
     this.interactiveRoots.push(group);
+    this.registerCullable(group, 14.8, 1.5, -7.6, 5.2);
     this.collisionBoxes.push({ minX: 11.4, maxX: 18.2, minZ: -9.8, maxZ: -5.4 });
   }
 
@@ -1186,6 +1236,7 @@ export class AirportSceneController {
       cam.rotation.x = cfg.pitchX;
       mount.add(cam);
       netGroup.add(mount);
+      this.registerCullable(mount, cfg.pos[0], cfg.pos[1], cfg.pos[2], 1.8);
     });
 
     // 2. 6x HIKVISION Vandal Fisheye Dome Cameras mounted FLUSH directly against the Plafon (y = 7.16)
@@ -1215,13 +1266,14 @@ export class AirportSceneController {
       fish.scale.setScalar(1.65);
       fish.rotation.y = cfg.rotY;
       netGroup.add(fish);
+      this.registerCullable(fish, cfg.pos[0], cfg.pos[1], cfg.pos[2], 1.8);
     });
 
     netGroup.traverse((o) => {
       o.userData.systemId = 'sys-cctv-pids';
       o.userData.componentId = 'comp-cctv-cameras';
       if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
+        o.castShadow = false;
         o.receiveShadow = true;
       }
     });
@@ -1282,6 +1334,7 @@ export class AirportSceneController {
         if (!c.userData.isWaveEffect) c.userData.componentId = 'comp-pas-ceiling';
       });
       pasNetGroup.add(spk.group);
+      this.registerCullable(spk.group, cfg.pos[0], CEILING_Y, cfg.pos[1], 1.8);
       registerSpeaker(cfg.zone, spk);
     });
 
@@ -1322,6 +1375,7 @@ export class AirportSceneController {
         if (!c.userData.isWaveEffect) c.userData.componentId = 'comp-pas-column';
       });
       pasNetGroup.add(spk.group);
+      this.registerCullable(spk.group, cfg.pos[0], cfg.pos[1], cfg.pos[2], 2.0);
       registerSpeaker(cfg.zone, spk);
     });
 
@@ -1342,11 +1396,12 @@ export class AirportSceneController {
     ];
 
     hornPlacements.forEach((cfg) => {
+      const hornAssembly = new THREE.Group();
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, cfg.mastHeight, 12), matMast);
       pole.position.set(cfg.pos[0], cfg.mastHeight / 2, cfg.pos[2]);
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.14, 14), matConduit);
       base.position.set(cfg.pos[0], 0.07, cfg.pos[2]);
-      pasNetGroup.add(pole, base);
+      hornAssembly.add(pole, base);
 
       const spk = createHornSpeakerUnit();
       spk.group.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
@@ -1357,7 +1412,9 @@ export class AirportSceneController {
       spk.group.traverse((c) => {
         if (!c.userData.isWaveEffect) c.userData.componentId = 'comp-pas-horn';
       });
-      pasNetGroup.add(spk.group);
+      hornAssembly.add(spk.group);
+      pasNetGroup.add(hornAssembly);
+      this.registerCullable(hornAssembly, cfg.pos[0], cfg.mastHeight * 0.5, cfg.pos[2], 2.8);
       registerSpeaker(cfg.zone, spk);
     });
 
@@ -1368,7 +1425,7 @@ export class AirportSceneController {
         o.userData.componentId = 'comp-pas-aas';
       }
       if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
+        o.castShadow = false;
         o.receiveShadow = true;
       }
     });
@@ -1460,6 +1517,7 @@ export class AirportSceneController {
 
       this.scene.add(panelGroup);
       this.interactiveRoots.push(panelGroup);
+      this.registerCullable(panelGroup, pos[0], pos[1], pos[2], 1.5);
     };
 
     // Mount 3 accessible physical 3D Light Switch Panels inside the terminal hall:
@@ -1471,21 +1529,507 @@ export class AirportSceneController {
     createPanelInstance([22.56, 1.45, 12.6], -Math.PI / 2);
   }
 
+  private buildWallBayDisplays(maxAniso: number): void {
+    type WallBayId = 'left-1' | 'left-2' | 'left-3' | 'right-1' | 'right-2' | 'right-3';
+
+    interface WallBaySlot {
+      id: WallBayId;
+      x: number;
+      zCenter: number;
+      rotY: number;
+      maxWidth: number;
+      maxHeight: number;
+    }
+
+    interface CropRect {
+      left?: number;
+      right?: number;
+      top?: number;
+      bottom?: number;
+    }
+
+    interface WallBayArtwork {
+      bayId: WallBayId;
+      imageUrl: string;
+      removeWhiteBg?: boolean;
+      crop?: CropRect;
+      mountStyle: 'floor' | 'wall' | 'booth3d';
+      centerY?: number;
+      widthScale?: number;
+    }
+
+    // 6 architectural wall bays bounded by the 4 structural columns at z = [15.5, 8.5, -1.5, -11.5]
+    const baySlots: Record<WallBayId, WallBaySlot> = {
+      'left-1': { id: 'left-1', x: -22.54, zCenter: 12.0, rotY: Math.PI / 2, maxWidth: 6.1, maxHeight: 4.8 },
+      'left-2': { id: 'left-2', x: -22.56, zCenter: 3.5, rotY: Math.PI / 2, maxWidth: 8.8, maxHeight: 4.8 },
+      'left-3': { id: 'left-3', x: -22.54, zCenter: -6.5, rotY: Math.PI / 2, maxWidth: 8.8, maxHeight: 4.8 },
+      'right-1': { id: 'right-1', x: 22.54, zCenter: 12.0, rotY: -Math.PI / 2, maxWidth: 6.1, maxHeight: 4.8 },
+      'right-2': { id: 'right-2', x: 22.54, zCenter: 3.5, rotY: -Math.PI / 2, maxWidth: 8.8, maxHeight: 4.8 },
+      'right-3': { id: 'right-3', x: 22.54, zCenter: -6.5, rotY: -Math.PI / 2, maxWidth: 8.8, maxHeight: 4.8 },
+    };
+
+    const artworks: WallBayArtwork[] = [
+      {
+        // Dinding pertama sebelah kiri (Sekat 1 Barat — Lobby): I Love Sulsel · Pulau Kapoposang
+        bayId: 'left-1',
+        imageUrl: '/assets/aistudio/Desain_Tanpa_Judul__4__52063f24.png',
+        removeWhiteBg: true,
+        mountStyle: 'floor',
+        widthScale: 0.98,
+      },
+      {
+        // Dinding kedua sebelah kiri (Sekat 2 Barat — SCP): I Love Sulsel · Pembuatan Kapal Pinisi Pantai Mandala Ria (3D Booth)
+        bayId: 'left-2',
+        imageUrl: '/assets/aistudio/Desain_Tanpa_Judul__10__982a5063.png',
+        removeWhiteBg: true,
+        crop: { left: 0.098, right: 0.882, top: 0.04, bottom: 0.806 },
+        mountStyle: 'booth3d',
+        widthScale: 0.78,
+      },
+    ];
+
+    // Shared procedural textures for 3D exhibition booth woodwork & carved charcoal side lattice
+    const createBoothWoodTexture = (): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 256;
+      const ctx = c.getContext('2d')!;
+      const grad = ctx.createLinearGradient(0, 0, 512, 0);
+      grad.addColorStop(0, '#7c5d3f');
+      grad.addColorStop(0.5, '#8a6847');
+      grad.addColorStop(1, '#735538');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+      for (let y = 0; y < 256; y += 3) {
+        const alpha = 0.04 + ((Math.sin(y * 0.45) + 1) * 0.04);
+        ctx.fillStyle = y % 6 === 0 ? `rgba(38,22,10,${alpha})` : `rgba(180,145,105,${alpha * 0.6})`;
+        ctx.fillRect(0, y, 512, 2);
+      }
+      ctx.strokeStyle = 'rgba(42,26,14,0.22)';
+      ctx.lineWidth = 2;
+      for (let y = 42; y < 256; y += 42) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(512, y);
+        ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(8, maxAniso);
+      return tex;
+    };
+
+    const createCarvedLatticeSideTexture = (): THREE.CanvasTexture => {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 512;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#1f2329';
+      ctx.fillRect(0, 0, 256, 512);
+      const cell = 64;
+      for (let row = 0; row < 8; row++) {
+        for (let col = 0; col < 4; col++) {
+          const ox = col * cell;
+          const oy = row * cell;
+          ctx.strokeStyle = '#646b75';
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          ctx.moveTo(ox + 6, oy + 6);
+          ctx.lineTo(ox + cell - 6, oy + cell - 6);
+          ctx.moveTo(ox + cell - 6, oy + 6);
+          ctx.lineTo(ox + 6, oy + cell - 6);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#8b939e';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(ox + 10, oy + 10, cell - 20, cell - 20);
+
+          ctx.fillStyle = '#474e57';
+          ctx.beginPath();
+          ctx.arc(ox + cell / 2, oy + cell / 2, 8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(1, 2.2);
+      tex.anisotropy = Math.min(8, maxAniso);
+      return tex;
+    };
+
+    let sharedBoothWoodMat: THREE.MeshStandardMaterial | null = null;
+    let sharedBoothLatticeMat: THREE.MeshStandardMaterial | null = null;
+    let sharedBoothDarkMat: THREE.MeshStandardMaterial | null = null;
+    let sharedBoothRopeMat: THREE.MeshStandardMaterial | null = null;
+    let sharedSpotLensMat: THREE.MeshStandardMaterial | null = null;
+
+    const ensureBoothMaterials = () => {
+      if (!sharedBoothWoodMat) {
+        sharedBoothWoodMat = new THREE.MeshStandardMaterial({
+          map: createBoothWoodTexture(),
+          roughness: 0.62,
+          metalness: 0.05,
+        });
+        sharedBoothLatticeMat = new THREE.MeshStandardMaterial({
+          map: createCarvedLatticeSideTexture(),
+          roughness: 0.72,
+          metalness: 0.12,
+        });
+        sharedBoothDarkMat = new THREE.MeshStandardMaterial({
+          color: 0x181c22,
+          roughness: 0.42,
+          metalness: 0.55,
+        });
+        sharedBoothRopeMat = new THREE.MeshStandardMaterial({
+          color: 0x4b4238,
+          roughness: 0.88,
+          metalness: 0.04,
+        });
+        sharedSpotLensMat = new THREE.MeshStandardMaterial({
+          color: 0xfffbeb,
+          emissive: 0xfef3c7,
+          emissiveIntensity: 1.6,
+          roughness: 0.2,
+        });
+      }
+    };
+
+    const build3DBoothFrame = (bayGroup: THREE.Group, finalW: number, finalH: number): number => {
+      ensureBoothMaterials();
+      const stageH = 0.16;
+      const stageD = 1.16;
+      const stageW = finalW + 0.92;
+      const cabinetD = 0.26;
+      const cabinetW = finalW * 0.9;
+      const cabinetH = finalH * 0.87;
+
+      // 1. Protruding Teak Wooden Floor Stage Deck resting flush on terminal ceramic floor (y = 0)
+      const stageDeck = new THREE.Mesh(
+        new THREE.BoxGeometry(stageW, stageH, stageD),
+        sharedBoothWoodMat!
+      );
+      stageDeck.position.set(0, stageH / 2, stageD / 2);
+      stageDeck.castShadow = true;
+      stageDeck.receiveShadow = true;
+      bayGroup.add(stageDeck);
+
+      // Subtle dark recessed toe-kick shadow strip under front/sides of deck
+      const toeKick = new THREE.Mesh(
+        new THREE.BoxGeometry(stageW - 0.1, 0.03, stageD - 0.06),
+        sharedBoothDarkMat!
+      );
+      toeKick.position.set(0, 0.015, stageD / 2);
+      bayGroup.add(toeKick);
+
+      // 2. 3D Architectural Backing Cabinet with Carved Charcoal Geometric Lattice Side Returns
+      const cabinetMats = [
+        sharedBoothLatticeMat!, // +X (right side visible at angle)
+        sharedBoothLatticeMat!, // -X (left side visible at angle)
+        sharedBoothDarkMat!,    // +Y top
+        sharedBoothDarkMat!,    // -Y bottom
+        sharedBoothDarkMat!,    // +Z front (covered by mural)
+        sharedBoothDarkMat!,    // -Z rear against wall
+      ];
+      const cabinetBox = new THREE.Mesh(
+        new THREE.BoxGeometry(cabinetW, cabinetH, cabinetD),
+        cabinetMats
+      );
+      cabinetBox.position.set(0, stageH + cabinetH / 2, cabinetD / 2);
+      cabinetBox.castShadow = true;
+      cabinetBox.receiveShadow = true;
+      bayGroup.add(cabinetBox);
+
+      // 3. 4x Square Teak Corner Stanchion Posts & Draped Side Ropes (matching front & side references)
+      const postH = 0.56;
+      const postGeo = new THREE.BoxGeometry(0.072, postH, 0.072);
+      const halfSpanX = stageW / 2 - 0.14;
+      const rearPostX = stageW / 2 - 0.28;
+      const frontPostZ = stageD - 0.11;
+      const rearPostZ = cabinetD + 0.08;
+
+      [-1, 1].forEach((side) => {
+        const frontPost = new THREE.Mesh(postGeo, sharedBoothWoodMat!);
+        frontPost.position.set(side * halfSpanX, stageH + postH / 2, frontPostZ);
+        frontPost.castShadow = true;
+        frontPost.receiveShadow = true;
+
+        const rearPost = new THREE.Mesh(postGeo, sharedBoothWoodMat!);
+        rearPost.position.set(side * rearPostX, stageH + postH / 2, rearPostZ);
+        rearPost.castShadow = true;
+        rearPost.receiveShadow = true;
+
+        // Catenary braided cord sagging gently between rear and front posts
+        const pStart = new THREE.Vector3(side * rearPostX, stageH + postH - 0.12, rearPostZ);
+        const pEnd = new THREE.Vector3(side * halfSpanX, stageH + postH - 0.12, frontPostZ);
+        const pMid = new THREE.Vector3(
+          (pStart.x + pEnd.x) * 0.5,
+          stageH + postH - 0.27,
+          (pStart.z + pEnd.z) * 0.5
+        );
+        const ropeCurve = new THREE.QuadraticBezierCurve3(pStart, pMid, pEnd);
+        const ropeMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(ropeCurve, 14, 0.011, 7, false),
+          sharedBoothRopeMat!
+        );
+        bayGroup.add(frontPost, rearPost, ropeMesh);
+      });
+
+      // 4. 4x Matte-Black Top Exhibition Gooseneck Spotlights angled onto the display
+      const spotXs = [-0.41, -0.17, 0.19, 0.41];
+      const spotY = stageH + cabinetH + 0.03;
+      const armGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.42, 8);
+      const hoodGeo = new THREE.CylinderGeometry(0.036, 0.026, 0.11, 12);
+      const lensGeo = new THREE.CircleGeometry(0.031, 12);
+      for (const nx of spotXs) {
+        const spotGroup = new THREE.Group();
+        spotGroup.position.set(nx * finalW, spotY, cabinetD * 0.72);
+
+        const arm = new THREE.Mesh(armGeo, sharedBoothDarkMat!);
+        arm.rotation.x = Math.PI / 2 - 0.22;
+        arm.position.set(0, 0.05, 0.2);
+
+        const hood = new THREE.Mesh(hoodGeo, sharedBoothDarkMat!);
+        hood.rotation.x = Math.PI / 2 + 0.55;
+        hood.position.set(0, 0.07, 0.41);
+
+        const lens = new THREE.Mesh(lensGeo, sharedSpotLensMat!);
+        lens.rotation.x = Math.PI / 2 + 0.55;
+        lens.position.set(0, 0.025, 0.435);
+
+        spotGroup.add(arm, hood, lens);
+        bayGroup.add(spotGroup);
+      }
+
+      return stageH;
+    };
+
+    const processImageToTexture = (
+      img: HTMLImageElement,
+      removeWhiteBg: boolean,
+      crop?: CropRect
+    ): { texture: THREE.CanvasTexture; aspect: number } => {
+      const srcL = Math.round((crop?.left ?? 0) * img.naturalWidth);
+      const srcR = Math.round((crop?.right ?? 1) * img.naturalWidth);
+      const srcT = Math.round((crop?.top ?? 0) * img.naturalHeight);
+      const srcB = Math.round((crop?.bottom ?? 1) * img.naturalHeight);
+      const srcW = Math.max(1, srcR - srcL);
+      const srcH = Math.max(1, srcB - srcT);
+
+      const maxTexW = 1600;
+      const scale = Math.min(1, maxTexW / srcW);
+      const w = Math.max(1, Math.round(srcW * scale));
+      const h = Math.max(1, Math.round(srcH * scale));
+
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = w;
+      workCanvas.height = h;
+      const wctx = workCanvas.getContext('2d', { willReadFrequently: removeWhiteBg })!;
+      wctx.drawImage(img, srcL, srcT, srcW, srcH, 0, 0, w, h);
+
+      let outCanvas = workCanvas;
+
+      if (removeWhiteBg) {
+        const imgData = wctx.getImageData(0, 0, w, h);
+        const data = imgData.data;
+        const total = w * h;
+        const visited = new Uint8Array(total);
+        const queue = new Int32Array(total);
+        let head = 0;
+        let tail = 0;
+
+        const isBgWhite = (idx: number): boolean => {
+          const o = idx * 4;
+          const r = data[o];
+          const g = data[o + 1];
+          const b = data[o + 2];
+          if (r < 236 || g < 236 || b < 236) return false;
+          const maxC = r > g ? (r > b ? r : b) : g > b ? g : b;
+          const minC = r < g ? (r < b ? r : b) : g < b ? g : b;
+          return maxC - minC <= 18;
+        };
+
+        const enqueue = (idx: number) => {
+          if (visited[idx]) return;
+          if (!isBgWhite(idx)) return;
+          visited[idx] = 1;
+          queue[tail++] = idx;
+        };
+
+        // Seed flood-fill strictly from outer border so interior white text/badges stay 100% opaque
+        for (let x = 0; x < w; x++) {
+          enqueue(x);
+          enqueue((h - 1) * w + x);
+        }
+        for (let y = 1; y < h - 1; y++) {
+          enqueue(y * w);
+          enqueue(y * w + (w - 1));
+        }
+
+        while (head < tail) {
+          const cur = queue[head++];
+          data[cur * 4 + 3] = 0;
+          const cx = cur % w;
+          const cy = (cur - cx) / w;
+          if (cx > 0) enqueue(cur - 1);
+          if (cx < w - 1) enqueue(cur + 1);
+          if (cy > 0) enqueue(cur - w);
+          if (cy < h - 1) enqueue(cur + w);
+        }
+
+        // Soft 1-pixel edge de-fringe around cleared border to prevent bright white halo
+        for (let y = 1; y < h - 1; y++) {
+          const row = y * w;
+          for (let x = 1; x < w - 1; x++) {
+            const idx = row + x;
+            if (visited[idx]) continue;
+            if (
+              visited[idx - 1] ||
+              visited[idx + 1] ||
+              visited[idx - w] ||
+              visited[idx + w]
+            ) {
+              const o = idx * 4;
+              const lum = (data[o] + data[o + 1] + data[o + 2]) / 3;
+              if (lum > 210) {
+                const softA = Math.max(0, Math.min(255, Math.round((255 - lum) * 5.2)));
+                data[o + 3] = Math.min(data[o + 3], softA);
+              }
+            }
+          }
+        }
+
+        wctx.putImageData(imgData, 0, 0);
+
+        // Compute tight bounding box of non-transparent display artwork for exact floor/stage alignment
+        let minX = w;
+        let minY = h;
+        let maxX = 0;
+        let maxY = 0;
+        for (let y = 0; y < h; y++) {
+          const row = y * w;
+          for (let x = 0; x < w; x++) {
+            if (data[(row + x) * 4 + 3] > 24) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+
+        if (maxX > minX && maxY > minY) {
+          const pad = 3;
+          const sx = Math.max(0, minX - pad);
+          const sy = Math.max(0, minY - pad);
+          const cw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
+          const ch = Math.min(h - sy, maxY - minY + 1 + pad * 2);
+          const cropCanvas = document.createElement('canvas');
+          cropCanvas.width = cw;
+          cropCanvas.height = ch;
+          const cctx = cropCanvas.getContext('2d')!;
+          cctx.drawImage(workCanvas, sx, sy, cw, ch, 0, 0, cw, ch);
+          outCanvas = cropCanvas;
+        }
+      }
+
+      const texture = new THREE.CanvasTexture(outCanvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = Math.min(8, maxAniso);
+      texture.needsUpdate = true;
+      return { texture, aspect: outCanvas.width / Math.max(1, outCanvas.height) };
+    };
+
+    for (const art of artworks) {
+      const slot = baySlots[art.bayId];
+      if (!slot) continue;
+
+      const bayGroup = new THREE.Group();
+      bayGroup.position.set(slot.x, 0, slot.zCenter);
+      bayGroup.rotation.y = slot.rotY;
+
+      const targetW = slot.maxWidth * (art.widthScale ?? 0.96);
+      const initH = Math.min(slot.maxHeight, targetW / 1.75);
+
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.5,
+        metalness: 0.04,
+        transparent: Boolean(art.removeWhiteBg),
+        alphaTest: art.removeWhiteBg ? 0.12 : 0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+
+      const panelMesh = new THREE.Mesh(new THREE.PlaneGeometry(targetW, initH), mat);
+      panelMesh.position.set(
+        0,
+        art.mountStyle === 'floor' ? initH / 2 + 0.01 : (art.centerY ?? 2.65),
+        art.mountStyle === 'booth3d' ? 0.275 : 0
+      );
+      panelMesh.receiveShadow = true;
+      panelMesh.visible = false; // Show cleanly once image texture finishes loading
+      bayGroup.add(panelMesh);
+
+      this.scene.add(bayGroup);
+      this.registerCullable(bayGroup, slot.x, initH * 0.5, slot.zCenter, Math.max(targetW, initH) * 0.65);
+
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (this.disposed) return;
+        const { texture, aspect } = processImageToTexture(img, Boolean(art.removeWhiteBg), art.crop);
+        let finalW = targetW;
+        let finalH = finalW / aspect;
+        if (finalH > slot.maxHeight) {
+          finalH = slot.maxHeight;
+          finalW = finalH * aspect;
+        }
+        panelMesh.geometry.dispose();
+        panelMesh.geometry = new THREE.PlaneGeometry(finalW, finalH);
+
+        if (art.mountStyle === 'booth3d') {
+          const stageH = build3DBoothFrame(bayGroup, finalW, finalH);
+          panelMesh.position.set(0, stageH + finalH / 2 - 0.02, 0.272);
+        } else {
+          panelMesh.position.y =
+            art.mountStyle === 'floor' ? finalH / 2 + 0.01 : (art.centerY ?? 2.65);
+        }
+
+        mat.map = texture;
+        mat.emissiveMap = texture;
+        mat.emissive.setHex(0xffffff);
+        mat.emissiveIntensity = 0.14;
+        mat.needsUpdate = true;
+        panelMesh.visible = true;
+      };
+      img.src = art.imageUrl;
+    }
+  }
+
   private applyLightingState(): void {
     const isNight = this.timeOfDay === 'night';
     const indoorCircuits: LightCircuitId[] = ['lobby_concourse', 'scp_baggage', 'restricted_server', 'toc'];
     const activeIndoorCount = indoorCircuits.filter((id) => this.lightCircuits[id]).length;
     const indoorRatio = activeIndoorCount / indoorCircuits.length;
 
-    // 1. Sky, Horizon Fog & Night Starfield/Moon
+    // 1. Sky, Near-Clarity Horizon Fog & Night Starfield/Moon
     const skyHex = isNight ? 0x060d1c : 0xcbd9e8;
     (this.scene.background as THREE.Color).setHex(skyHex);
-    if (this.scene.fog instanceof THREE.FogExp2) {
+    if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.color.setHex(skyHex);
-      this.scene.fog.density = isNight ? 0.013 : 0.011;
+      this.scene.fog.near = isNight ? NIGHT_FOG_NEAR : DAY_FOG_NEAR;
+      this.scene.fog.far = isNight ? NIGHT_FOG_FAR : DAY_FOG_FAR;
     }
     if (this.nightSkyGroup) {
       this.nightSkyGroup.visible = isNight;
+      if (isNight) {
+        this.nightSkyGroup.position.copy(this.camera.position);
+      }
     }
 
     // 2. Main Global Sky & Sun/Moon Rig + Environment IBL Intensity
@@ -1540,7 +2084,9 @@ export class AirportSceneController {
               ? 36
               : 9;
         lights.forEach((l) => {
+          l.userData.baseIntensity = targetIntensity;
           l.intensity = targetIntensity;
+          l.visible = targetIntensity > 0;
         });
       }
 
@@ -1561,6 +2107,114 @@ export class AirportSceneController {
       const extOn = this.lightCircuits.exterior;
       this.exteriorCoveLedMat.emissiveIntensity = extOn ? (isNight ? 2.45 : 1.55) : 0.05;
       this.exteriorCoveLedMat.color.setHex(extOn ? 0xfef3c7 : 0x475569);
+    }
+
+    // Re-evaluate distance light & mesh culling after Day/Night or switchboard updates
+    this.updateViewDistanceCulling(true);
+  }
+
+  private registerCullable(object: THREE.Object3D, x: number, y: number, z: number, radius: number): void {
+    this.cullableEntries.push({ object, x, y, z, radius });
+  }
+
+  private isObjectTreeVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
+  private getVisibleInteractiveRoots(): THREE.Object3D[] {
+    this.visibleInteractiveRoots.length = 0;
+    for (let i = 0; i < this.interactiveRoots.length; i++) {
+      const root = this.interactiveRoots[i];
+      if (root.visible) {
+        this.visibleInteractiveRoots.push(root);
+      }
+    }
+    return this.visibleInteractiveRoots;
+  }
+
+  private updateViewDistanceCulling(force = false): void {
+    const cx = this.camera.position.x;
+    const cy = this.camera.position.y;
+    const cz = this.camera.position.z;
+
+    if (!force) {
+      const mdx = cx - this.lastCullCamPos.x;
+      const mdy = cy - this.lastCullCamPos.y;
+      const mdz = cz - this.lastCullCamPos.z;
+      if (mdx * mdx + mdy * mdy + mdz * mdz < 0.025) {
+        return;
+      }
+    }
+    this.lastCullCamPos.set(cx, cy, cz);
+
+    const fogFar = this.timeOfDay === 'night' ? NIGHT_FOG_FAR : DAY_FOG_FAR;
+
+    // 1. Hide distant detailed geometry strictly beyond full fog-obscurity distance (zero visual pop-in, high FPS)
+    for (let i = 0; i < this.cullableEntries.length; i++) {
+      const entry = this.cullableEntries[i];
+      const dx = entry.x - cx;
+      const dy = entry.y - cy;
+      const dz = entry.z - cz;
+      const maxDist = fogFar + entry.radius + 1.0;
+      const shouldBeVisible = dx * dx + dy * dy + dz * dz <= maxDist * maxDist;
+      if (entry.object.visible !== shouldBeVisible) {
+        entry.object.visible = shouldBeVisible;
+      }
+    }
+
+    // Clear hover state if hovered target moved beyond visible distance
+    if (this.hoveredObject && !this.isObjectTreeVisible(this.hoveredObject)) {
+      this.setHoveredObject(null);
+      this.callbacks.onHoverTelemetry(null);
+    }
+
+    // 2. Smoothly fade and disable far PointLights to slash per-pixel PBR shading cost
+    const lightFadeStart = fogFar - 14.0;
+    const lightFadeEnd = fogFar + 2.0;
+    const lightFadeSpan = lightFadeEnd - lightFadeStart;
+    this.circuitLights.forEach((lights) => {
+      for (let i = 0; i < lights.length; i++) {
+        const l = lights[i];
+        const baseIntensity = (l.userData.baseIntensity as number) ?? 0;
+        if (baseIntensity <= 0) {
+          l.visible = false;
+          l.intensity = 0;
+          continue;
+        }
+        const dx = l.position.x - cx;
+        const dz = l.position.z - cz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= lightFadeEnd * lightFadeEnd) {
+          l.visible = false;
+          l.intensity = 0;
+        } else if (distSq <= lightFadeStart * lightFadeStart) {
+          l.visible = true;
+          l.intensity = baseIntensity;
+        } else {
+          const dist = Math.sqrt(distSq);
+          const falloff = 1 - (dist - lightFadeStart) / lightFadeSpan;
+          l.visible = true;
+          l.intensity = baseIntensity * falloff;
+        }
+      }
+    });
+
+    // 3. Keep directional shadow frustum anchored tightly near the viewer for razor-sharp close shadows
+    if (!this.isSoftwareGl && this.keyLight) {
+      const anchorX = Math.round(cx);
+      const anchorZ = Math.round(cz);
+      if (anchorX !== this.lastShadowAnchorX || anchorZ !== this.lastShadowAnchorZ) {
+        this.lastShadowAnchorX = anchorX;
+        this.lastShadowAnchorZ = anchorZ;
+        this.keyLight.target.position.set(anchorX, 0, anchorZ);
+        this.keyLight.position.set(anchorX + 12, 22, anchorZ + 14);
+        this.keyLight.target.updateMatrixWorld();
+      }
     }
   }
 
@@ -1664,31 +2318,12 @@ export class AirportSceneController {
           mats.forEach((m) => {
             const std = m as THREE.MeshStandardMaterial;
             if (!std || typeof std.opacity !== 'number') return;
-            if (layer === 'ALL') {
+            if (layer === 'ALL' || matches) {
               std.transparent = false;
               std.opacity = 1;
-              if (std.emissive && !std.emissiveMap && mesh.userData.origEmissiveHex !== undefined) {
-                std.emissive.setHex(mesh.userData.origEmissiveHex);
-                std.emissiveIntensity = mesh.userData.origEmissiveIntensity ?? 0;
-              }
-            } else if (matches) {
-              std.transparent = false;
-              std.opacity = 1;
-              if (std.emissive && !std.emissiveMap) {
-                if (mesh.userData.origEmissiveHex === undefined) {
-                  mesh.userData.origEmissiveHex = std.emissive.getHex();
-                  mesh.userData.origEmissiveIntensity = std.emissiveIntensity;
-                }
-                std.emissive.setHex(0xffdb00);
-                std.emissiveIntensity = 0.32;
-              }
             } else {
               std.transparent = true;
               std.opacity = 0.16;
-              if (std.emissive && !std.emissiveMap && mesh.userData.origEmissiveHex !== undefined) {
-                std.emissive.setHex(mesh.userData.origEmissiveHex);
-                std.emissiveIntensity = mesh.userData.origEmissiveIntensity ?? 0;
-              }
             }
             std.needsUpdate = true;
           });
@@ -1721,6 +2356,7 @@ export class AirportSceneController {
     const height = Math.max(1, this.container.clientHeight);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     this.renderer.setSize(width, height);
   }
 
@@ -1770,9 +2406,10 @@ export class AirportSceneController {
     _pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(_pointerNdc, this.camera);
 
-    const equipHits = this.raycaster.intersectObjects(this.interactiveRoots, true);
-    if (equipHits.length > 0 && equipHits[0].distance < 32) {
-      const hitObj = equipHits[0].object;
+    const equipHits = this.raycaster.intersectObjects(this.getVisibleInteractiveRoots(), true);
+    const firstEquipHit = equipHits.find((h) => h.distance < MAX_INTERACT_DIST && this.isObjectTreeVisible(h.object));
+    if (firstEquipHit) {
+      const hitObj = firstEquipHit.object;
       this.floorReticle.visible = false;
       this.renderer.domElement.style.cursor = 'pointer';
       this.setHoveredObject(this.resolveHoverTarget(hitObj));
@@ -1822,7 +2459,7 @@ export class AirportSceneController {
 
     // Check walkable floor hover for click-to-teleport reticle
     const floorHits = this.raycaster.intersectObject(this.floorMesh, false);
-    if (floorHits.length > 0 && floorHits[0].distance < 24) {
+    if (floorHits.length > 0 && floorHits[0].distance < MAX_INTERACT_DIST) {
       const pt = floorHits[0].point;
       if (this.isWalkablePoint(pt.x, pt.z)) {
         this.floorReticle.position.set(pt.x, 0.03, pt.z);
@@ -1882,9 +2519,10 @@ export class AirportSceneController {
     this.raycaster.setFromCamera(_pointerNdc, this.camera);
 
     // 1. Click 3D wall light switch, equipment unit, or TOC evaluation desk
-    const equipHits = this.raycaster.intersectObjects(this.interactiveRoots, true);
-    if (equipHits.length > 0 && equipHits[0].distance < 32) {
-      const hitObj = equipHits[0].object;
+    const equipHits = this.raycaster.intersectObjects(this.getVisibleInteractiveRoots(), true);
+    const firstEquipHit = equipHits.find((h) => h.distance < MAX_INTERACT_DIST && this.isObjectTreeVisible(h.object));
+    if (firstEquipHit) {
+      const hitObj = firstEquipHit.object;
       if (hitObj.userData.lightSwitchCircuitId) {
         this.callbacks.onToggleLightCircuit?.(hitObj.userData.lightSwitchCircuitId as LightCircuitId);
         return;
@@ -1905,7 +2543,7 @@ export class AirportSceneController {
 
     // 2. Click walkable floor to glide-teleport
     const floorHits = this.raycaster.intersectObject(this.floorMesh, false);
-    if (floorHits.length > 0 && floorHits[0].distance < 26) {
+    if (floorHits.length > 0 && floorHits[0].distance < MAX_INTERACT_DIST) {
       const pt = floorHits[0].point;
       if (this.isWalkablePoint(pt.x, pt.z)) {
         this.startCameraTransition({ x: pt.x, y: 1.75, z: pt.z });
@@ -2056,48 +2694,65 @@ export class AirportSceneController {
       this.camera.rotation.x = this.pitch;
     }
 
-    // 2. Live Equipment Animations in the Airport
+    // Keep Night Sky dome anchored around the viewer so stars & moon stay inside CAMERA_FAR_CLIP
+    if (this.nightSkyGroup && this.nightSkyGroup.visible) {
+      this.nightSkyGroup.position.copy(this.camera.position);
+    }
+
+    // 1b. Update near-field distance culling for meshes, lights & localized shadow camera
+    this.updateViewDistanceCulling();
+
+    // 2. Live Equipment Animations in the Airport (gated by visibility for high FPS)
     const xray = this.equipmentUnits.get('sys-xray');
-    if (xray?.animatedParts.conveyorBags) {
+    if (xray?.root.visible && xray.animatedParts.conveyorBags) {
       for (const bag of xray.animatedParts.conveyorBags) {
         bag.position.x += delta * 0.45;
         if (bag.position.x > 2.2) bag.position.x = -2.45;
       }
     }
     const pids = this.equipmentUnits.get('sys-cctv-pids');
-    if (pids?.animatedParts.radarDish) {
-      pids.animatedParts.radarDish.rotation.y = elapsed * 1.4;
-    }
-    if (pids?.animatedParts.ptzHead) {
-      pids.animatedParts.ptzHead.rotation.y = Math.sin(elapsed * 0.7) * 0.85;
-    }
-
-    // Baggage claim carousel bags orbiting
-    for (const bag of this.baggageCarouselBags) {
-      const a = (bag.userData.angleOffset || 0) + elapsed * 0.35;
-      bag.position.x = Math.cos(a) * 2.02;
-      bag.position.z = Math.sin(a) * 2.02;
-      bag.rotation.y = -a;
+    if (pids?.root.visible) {
+      if (pids.animatedParts.radarDish) {
+        pids.animatedParts.radarDish.rotation.y = elapsed * 1.4;
+      }
+      if (pids.animatedParts.ptzHead) {
+        pids.animatedParts.ptzHead.rotation.y = Math.sin(elapsed * 0.7) * 0.85;
+      }
     }
 
-    // Update live Master Clock & FIDS once per second
+    // Baggage claim carousel bags orbiting (only when baggage hall is within visible distance)
+    if (!this.baggageHallGroup || this.baggageHallGroup.visible) {
+      for (const bag of this.baggageCarouselBags) {
+        const a = (bag.userData.angleOffset || 0) + elapsed * 0.35;
+        bag.position.x = Math.cos(a) * 2.02;
+        bag.position.z = Math.sin(a) * 2.02;
+        bag.rotation.y = -a;
+      }
+    }
+
+    // Update live Master Clock, FIDS & BIDS textures once per second only when visible
     const nowSec = Math.floor(elapsed);
     if (nowSec !== this.lastClockTickSec) {
       this.lastClockTickSec = nowSec;
       const d = new Date();
       const fidsUnit = this.equipmentUnits.get('sys-fids-pas');
-      fidsUnit?.animatedParts.fidsUpdater?.(d);
-      fidsUnit?.animatedParts.clockUpdater?.(d);
-      this.bidsUpdater?.(d);
+      if (fidsUnit?.root.visible) {
+        fidsUnit.animatedParts.fidsUpdater?.(d);
+        fidsUnit.animatedParts.clockUpdater?.(d);
+      }
+      if (!this.baggageHallGroup || this.baggageHallGroup.visible) {
+        this.bidsUpdater?.(d);
+      }
     }
 
-    // Animate live 3D PAS acoustic soundwave rings for actively broadcasting terminal zones
+    // Animate live 3D PAS acoustic soundwave rings only for nearby visible speakers
     if (this.pasBroadcastMode !== 'idle' && this.pasActiveZones.size > 0) {
       const speed = this.pasBroadcastMode === 'emergency' ? 2.15 : 1.35;
       this.pasActiveZones.forEach((zoneId) => {
         const speakers = this.pasZoneSpeakers.get(zoneId);
         if (!speakers) return;
         for (const spk of speakers) {
+          if (!this.isObjectTreeVisible(spk.group)) continue;
           const cycle = (elapsed * speed + spk.phaseOffset) % 1;
           const scale = 1.0 + cycle * 2.15;
           spk.waveRing.scale.setScalar(scale);
@@ -2114,9 +2769,9 @@ export class AirportSceneController {
       });
     }
 
-    // Animate Concourse standalone PAS exhibition rig (cable data-flow packets & demo speakers)
+    // Animate Concourse standalone PAS exhibition rig only when visible
     const pasUnit = this.equipmentUnits.get('sys-pas');
-    const pasRig = pasUnit?.animatedParts.pasRig;
+    const pasRig = pasUnit?.root.visible ? pasUnit.animatedParts.pasRig : undefined;
     if (pasRig) {
       const isLive = this.pasBroadcastMode !== 'idle';
       const isEmergency = this.pasBroadcastMode === 'emergency';
@@ -2163,8 +2818,8 @@ export class AirportSceneController {
       this.entranceGate.amberNeonMat.emissiveIntensity = 1.32 + Math.cos(elapsed * 2.2) * 0.2;
     }
 
-    // Spin 4-fan active roof exhaust impellers on the 42U Server Room Racks
-    if (this.serverRoomRacks.length > 0) {
+    // Spin 4-fan active roof exhaust impellers on the 42U Server Room Racks only when server room is visible
+    if (this.serverRoomRacks.length > 0 && (!this.serverRoomGroup || this.serverRoomGroup.visible)) {
       const fanStep = delta * 8.5;
       for (const rack of this.serverRoomRacks) {
         for (const imp of rack.roofFanImpellers) {
@@ -2173,10 +2828,8 @@ export class AirportSceneController {
       }
     }
 
-    // Smooth 3D hover micro-animation on any touched equipment, switch, rack, or desk
+    // Smooth 3D hover scale micro-animation on any touched equipment, switch, rack, or desk (preserves authentic colors)
     if (this.hoveredAnimatingSet.size > 0) {
-      const goldEmissive = 0xffdb00;
-      const pulse = 0.16 + Math.sin(elapsed * 5.6) * 0.045;
       this.hoveredAnimatingSet.forEach((obj) => {
         const isCurrent = obj === this.hoveredObject;
         const target = isCurrent ? 1 : 0;
@@ -2189,29 +2842,6 @@ export class AirportSceneController {
           const breathe = isCurrent ? Math.sin(elapsed * 5.2) * 0.005 * nextAmt : 0;
           const mult = 1 + nextAmt * 0.026 + breathe;
           obj.scale.set(origScale.x * mult, origScale.y * mult, origScale.z * mult);
-        }
-
-        if (this.activeLayerFilter === 'ALL') {
-          obj.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            if (!mesh.isMesh || mesh.userData.isWaveEffect) return;
-            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            for (const rawMat of mats) {
-              const std = rawMat as THREE.MeshStandardMaterial;
-              if (!std || !std.emissive || std.emissiveMap) continue;
-              if (mesh.userData.hoverOrigEmissiveHex === undefined) {
-                mesh.userData.hoverOrigEmissiveHex = std.emissive.getHex();
-                mesh.userData.hoverOrigEmissiveIntensity = std.emissiveIntensity;
-              }
-              if (nextAmt > 0.006) {
-                std.emissive.setHex(goldEmissive);
-                std.emissiveIntensity = (mesh.userData.hoverOrigEmissiveIntensity ?? 0) + nextAmt * pulse;
-              } else {
-                std.emissive.setHex(mesh.userData.hoverOrigEmissiveHex);
-                std.emissiveIntensity = mesh.userData.hoverOrigEmissiveIntensity ?? 0;
-              }
-            }
-          });
         }
 
         if (!isCurrent && nextAmt < 0.006) {

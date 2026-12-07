@@ -1306,9 +1306,7 @@ export function applyRackRuntimeVisuals(
     const hlMat = h.highlightMesh.material as THREE.MeshBasicMaterial;
     hlMat.opacity = isSelected
       ? 0.62 + Math.sin(elapsed * 4.2) * 0.08
-      : isHovered
-        ? 0.4 + Math.sin(elapsed * 6.5) * 0.12
-        : 0;
+      : 0;
 
     // LED status tinting based on faults
     let ledHex = 0x22c55e;
