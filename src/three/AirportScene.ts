@@ -6,11 +6,19 @@ import {
   HoverTelemetryData,
   LightCircuitId,
   LightCircuitState,
+  MezzanineChairId,
   SubsystemLayer,
   SystemId,
   TimeOfDayMode,
   ZoneId,
 } from '../types/elban';
+import {
+  CameraPov3D,
+  createDefaultWindowsState,
+  MILESTONE_CAMERAS,
+  MilestoneRenderContext,
+  WindowsDesktopState,
+} from '../types/windowsVideotron';
 import {
   buildEquipmentBySystem,
   buildTocEvaluationDesk,
@@ -42,17 +50,38 @@ import {
   createZoneSignTexture,
 } from './proceduralTextures';
 import { PasBroadcastMode } from '../utils/audioSynth';
+import {
+  BUILDING_HEIGHT_2X,
+  CEILING_UNDERSIDE_2X,
+  createEmptyMezzanineStructure,
+  isPointUnderMezzanine,
+  LIFT_CENTER_X,
+  LIFT_CENTER_Z,
+  MEZZANINE_EYE_Y,
+  MEZZANINE_TOP_Y,
+  MEZZANINE_UNDERSIDE_Y,
+  MezzanineStructureHandle,
+} from './mezzanineStructure';
 import { Built42UNetworkRack, create42UNetworkRack } from './serverRack42U';
 import { createAfterDraw, detectSoftwareGl, disposeObject3D } from './webglUtils';
+import { evaluateVideotronUvInteraction } from './windowsVideotronCanvas';
+
+export type FloorLevel = 'L1' | 'L2';
 
 export interface AirportSceneCallbacks {
   onZoneChange: (zoneId: ZoneId) => void;
+  onFloorChange?: (floor: FloorLevel) => void;
+  onSeatedChairChange?: (chairId: MezzanineChairId | null) => void;
+  onCameraPovChange?: (camId: string | null) => void;
+  onVideotronFocusChange?: (focused: boolean) => void;
   onIntroStateChange: (playing: boolean) => void;
   onIntroZoneChange?: (zoneId: ZoneId) => void;
   onHoverTelemetry: (data: HoverTelemetryData | null) => void;
   onSelectSystem: (systemId: SystemId, componentId?: string) => void;
   onOpenTocModal: () => void;
   onOpenServerRackTwin?: () => void;
+  onOpenWindowsVideotron?: (target?: HoverTelemetryData['consoleTarget']) => void;
+  onWindowsStatePatch?: (patch: Partial<WindowsDesktopState>) => void;
   onToggleLightCircuit?: (circuitId: LightCircuitId) => void;
   onContextLost?: () => void;
 }
@@ -89,6 +118,33 @@ const _targetPos = new THREE.Vector3();
 const _targetLook = new THREE.Vector3();
 const _pointerNdc = new THREE.Vector2();
 const _up = new THREE.Vector3(0, 1, 0);
+
+function computeCameraPovFromMount(
+  pos: [number, number, number],
+  rotY: number,
+  pitchX: number,
+  forwardOffset: number,
+  lookDistance: number,
+  fov: number,
+  verticalOffset = 0
+): CameraPov3D {
+  const cosP = Math.cos(pitchX);
+  const fx = Math.sin(rotY) * cosP;
+  const fy = -Math.sin(pitchX);
+  const fz = Math.cos(rotY) * cosP;
+  const px = pos[0] + fx * forwardOffset;
+  const py = pos[1] + verticalOffset + fy * forwardOffset;
+  const pz = pos[2] + fz * forwardOffset;
+  return {
+    pos: { x: px, y: py, z: pz },
+    lookAt: {
+      x: px + fx * lookDistance,
+      y: py + fy * lookDistance,
+      z: pz + fz * lookDistance,
+    },
+    fov,
+  };
+}
 
 export class AirportSceneController {
   private container: HTMLElement;
@@ -162,6 +218,43 @@ export class AirportSceneController {
   private serverRoomRacks: Built42UNetworkRack[] = [];
   private baggageHallGroup: THREE.Group | null = null;
   private serverRoomGroup: THREE.Group | null = null;
+  private mezzanineStructure: MezzanineStructureHandle | null = null;
+  private windowsDesktopState: WindowsDesktopState = createDefaultWindowsState();
+  private lastVideotronDrawSec = -1;
+  private currentFloor: FloorLevel = 'L1';
+  private seatedChairId: MezzanineChairId | null = null;
+  private activeCameraPovId: string | null = null;
+  private activeCameraBaseFov = 58;
+  private targetFov = 58;
+  private savedPrePovPose: {
+    pos: THREE.Vector3;
+    yaw: number;
+    pitch: number;
+    floor: FloorLevel;
+    fov: number;
+  } | null = null;
+  private videotronFocusMode = false;
+  private savedPreVideotronPose: {
+    pos: THREE.Vector3;
+    yaw: number;
+    pitch: number;
+    floor: FloorLevel;
+    fov: number;
+  } | null = null;
+  private transitionStartPos = new THREE.Vector3();
+  private transitionArcBoost = 0;
+  private elevatorCabinY = 0;
+  private elevatorDoorL1Open = 0;
+  private elevatorDoorL2Open = 0;
+  private elevatorRide: {
+    active: boolean;
+    fromFloor: FloorLevel;
+    toFloor: FloorLevel;
+    elapsed: number;
+    startCamPos: THREE.Vector3;
+    startYaw: number;
+    startPitch: number;
+  } | null = null;
 
   // Zero-GC distance culling & shadow frustum tracking for high FPS
   private cullableEntries: CullableEntry[] = [];
@@ -480,54 +573,58 @@ export class AirportSceneController {
       depthWrite: false,
     });
 
-    // Side architectural walls terminating cleanly at the exterior front facade line (z = 17.36)
-    // Area z > 17.36 is true open-sky outdoor exterior arrival plaza!
-    const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 7.2, 33.0), wallMat);
-    westWall.position.set(-22.8, 3.6, 0.86);
-    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, 7.2, 33.0), wallMat);
-    eastWall.position.set(22.8, 3.6, 0.86);
+    // Side architectural walls raised to 2x height (14.40 m), terminating cleanly at exterior front facade (z = 17.36)
+    const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, BUILDING_HEIGHT_2X, 33.0), wallMat);
+    westWall.position.set(-22.8, BUILDING_HEIGHT_2X * 0.5, 0.86);
+    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.4, BUILDING_HEIGHT_2X, 33.0), wallMat);
+    eastWall.position.set(22.8, BUILDING_HEIGHT_2X * 0.5, 0.86);
     this.scene.add(westWall, eastWall);
 
-    // North Airside Curtain Glazing (full height up to Plafon underside y = 7.16)
-    const northGlassL = new THREE.Mesh(new THREE.BoxGeometry(16, 7.16, 0.12), glassMat);
-    northGlassL.position.set(-14.5, 3.58, -11.5);
-    const northGlassR = new THREE.Mesh(new THREE.BoxGeometry(16, 7.16, 0.12), glassMat);
-    northGlassR.position.set(14.5, 3.58, -11.5);
+    // North Airside Curtain Glazing raised to 2x height (14.32 m); center Floor 1 remains open for Perimeter access, upper center glazed for Mezzanine
+    const northGlassL = new THREE.Mesh(new THREE.BoxGeometry(16, CEILING_UNDERSIDE_2X, 0.12), glassMat);
+    northGlassL.position.set(-14.5, CEILING_UNDERSIDE_2X * 0.5, -11.5);
+    const northGlassR = new THREE.Mesh(new THREE.BoxGeometry(16, CEILING_UNDERSIDE_2X, 0.12), glassMat);
+    northGlassR.position.set(14.5, CEILING_UNDERSIDE_2X * 0.5, -11.5);
+    const northUpperCenterH = CEILING_UNDERSIDE_2X - MEZZANINE_UNDERSIDE_Y;
+    const northGlassCenterUpper = new THREE.Mesh(new THREE.BoxGeometry(13.0, northUpperCenterH, 0.12), glassMat);
+    northGlassCenterUpper.position.set(0, MEZZANINE_UNDERSIDE_Y + northUpperCenterH * 0.5, -11.5);
+    const northMidTransom = new THREE.Mesh(new THREE.BoxGeometry(46, 0.24, 0.28), steelMat);
+    northMidTransom.position.set(0, MEZZANINE_UNDERSIDE_Y + 0.12, -11.5);
     const northHeaderBeam = new THREE.Mesh(new THREE.BoxGeometry(46, 0.24, 0.28), steelMat);
-    northHeaderBeam.position.set(0, 7.04, -11.5);
-    this.scene.add(northGlassL, northGlassR, northHeaderBeam);
+    northHeaderBeam.position.set(0, CEILING_UNDERSIDE_2X - 0.12, -11.5);
+    this.scene.add(northGlassL, northGlassR, northGlassCenterUpper, northMidTransom, northHeaderBeam);
 
-    // Solid Acoustic Terminal Plafon (Indoor Hall Only: z = -11.7..15.8 at y = 7.16, stepping cleanly down to z = 17.36 exterior parapet)
+    // Solid Acoustic Terminal Plafon raised to 2x height (underside y = 14.32 m)
     const plafonMat = new THREE.MeshStandardMaterial({
       color: 0xf8fafc,
       roughness: 0.78,
       metalness: 0.04,
     });
     const plafonSlab = new THREE.Mesh(new THREE.BoxGeometry(46.0, 0.16, 27.5), plafonMat);
-    plafonSlab.position.set(0, 7.24, 2.05);
+    plafonSlab.position.set(0, CEILING_UNDERSIDE_2X + 0.08, 2.05);
     plafonSlab.receiveShadow = true;
     this.scene.add(plafonSlab);
 
-    // Subtle sloped front soffit closing the indoor roof cleanly to the exterior louver parapet (z = 15.75..17.42)
+    // Front soffit closing the 2x indoor roof cleanly to the 2x exterior louver parapet
     const frontRoofSlope = new THREE.Mesh(new THREE.BoxGeometry(46.0, 0.14, 1.78), plafonMat);
-    frontRoofSlope.position.set(0, 7.05, 16.58);
+    frontRoofSlope.position.set(0, CEILING_UNDERSIDE_2X - 0.11, 16.58);
     frontRoofSlope.rotation.x = 0.22;
     this.scene.add(frontRoofSlope);
 
-    // Structural columns, flush ceiling trusses & recessed Plafon LED light strips (strictly indoor hall)
+    // Structural columns & ceiling trusses scaled cleanly to 2x building height
     const indoorTrussZs = [-11.5, -1.5, 8.5, 15.5];
     for (const z of indoorTrussZs) {
       const truss = new THREE.Mesh(new THREE.BoxGeometry(45.5, 0.22, 0.28), steelMat);
-      truss.position.set(0, 7.05, z);
+      truss.position.set(0, CEILING_UNDERSIDE_2X - 0.11, z);
       this.scene.add(truss);
 
       [-22.2, 22.2].forEach((x) => {
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 7.16, 16), steelMat);
-        col.position.set(x, 3.58, z);
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, CEILING_UNDERSIDE_2X, 16), steelMat);
+        col.position.set(x, CEILING_UNDERSIDE_2X * 0.5, z);
         this.scene.add(col);
       });
     }
-    // Controllable Multi-Zone Recessed Plafon LED Luminaires & Real-Time Overhead Room Lights
+    // Controllable Multi-Zone Recessed Plafon LED Luminaires & Real-Time Overhead Room Lights (at 2x ceiling height)
     const addRoomFixture = (
       circuitId: LightCircuitId,
       x: number,
@@ -546,15 +643,15 @@ export class AirportSceneController {
         roughness: 0.25,
       });
       const panel = new THREE.Mesh(new THREE.BoxGeometry(w, 0.032, d), mat);
-      panel.position.set(x, 7.148, z);
+      panel.position.set(x, CEILING_UNDERSIDE_2X - 0.012, z);
       this.scene.add(panel);
       const mats = this.circuitPanelMats.get(circuitId) ?? [];
       mats.push(mat);
       this.circuitPanelMats.set(circuitId, mats);
 
       if (withPointLight) {
-        const pt = new THREE.PointLight(lightColor, 0, lightDist, 1.45);
-        pt.position.set(x, 6.45, z);
+        const pt = new THREE.PointLight(lightColor, 0, lightDist + 10, 1.35);
+        pt.position.set(x, CEILING_UNDERSIDE_2X - 0.9, z);
         this.scene.add(pt);
         const lights = this.circuitLights.get(circuitId) ?? [];
         lights.push(pt);
@@ -691,6 +788,19 @@ export class AirportSceneController {
       board.rotation.y = s.rotY;
       this.scene.add(board);
       this.registerCullable(board, s.pos[0], s.pos[1], s.pos[2], 2.4);
+    }
+
+    // 10. Lantai 2 (Mezanin Kosong Berbentuk U — Area 0.5x Lantai 1 + Lift Akses + Videotron Windows & Laptop Mezanin)
+    this.mezzanineStructure = createEmptyMezzanineStructure(maxAniso);
+    this.scene.add(this.mezzanineStructure.root);
+    for (const r of this.mezzanineStructure.elevatorInteractiveRoots) {
+      this.interactiveRoots.push(r);
+    }
+    for (const r of this.mezzanineStructure.videotronInteractiveRoots) {
+      this.interactiveRoots.push(r);
+    }
+    for (const box of this.mezzanineStructure.collisionBoxesFloor1) {
+      this.collisionBoxes.push(box);
     }
   }
 
@@ -838,27 +948,62 @@ export class AirportSceneController {
       louverBand.castShadow = true;
       louverBand.receiveShadow = true;
 
-      // Crisp Dark Steel Roof Parapet Coping Cap crowning each wing
+      // Crisp Dark Steel Roof Parapet Coping Cap crowning lower facade level
       const parapetCap = new THREE.Mesh(new THREE.BoxGeometry(louverW + 0.1, 0.14, WALL_THICK + 0.34), matCharcoalMetal);
       parapetCap.position.set(louverCx, LOWER_H + 0.13 + louverH + 0.07, FACADE_Z + 0.08);
-      extGroup.add(louverBand, parapetCap);
 
-      // Exterior side-corner architectural return cladding (wraps outer west/east corners nicely for oblique angles)
-      const sideReturnLower = new THREE.Mesh(new THREE.BoxGeometry(0.16, LOWER_H, 12.0), matStoneExt);
-      sideReturnLower.position.set(side * 23.06, LOWER_H / 2, FACADE_Z - 5.9);
-      const sideReturnUpper = new THREE.Mesh(new THREE.BoxGeometry(0.2, louverH + 0.2, 12.2), matCharcoalMetal);
-      sideReturnUpper.position.set(side * 23.08, LOWER_H + 0.13 + louverH / 2, FACADE_Z - 5.9);
+      // Upper 2nd-Story Terminal Curtain Glazing & Sandstone Piers (y = 7.0..12.6) + 2x Louver Crown (y = 12.6..14.40)
+      const upperGlassH = 5.6;
+      const upperGlassY = 7.0 + upperGlassH * 0.5;
+      const upperWingGlass = new THREE.Mesh(
+        new THREE.BoxGeometry(louverW - 0.6, upperGlassH, 0.14),
+        matTransomGlass
+      );
+      upperWingGlass.position.set(louverCx, upperGlassY, FACADE_Z - 0.04);
+
+      for (const px of pilasterOffsets) {
+        const upperPier = new THREE.Mesh(new THREE.BoxGeometry(1.36, upperGlassH + 0.2, WALL_THICK), wingMaterials);
+        upperPier.position.set(side * px, upperGlassY, FACADE_Z);
+        extGroup.add(upperPier);
+      }
+
+      const upperLouverH = 1.66;
+      const upperLouverY = 12.6 + upperLouverH * 0.5;
+      const upperLouverBand = new THREE.Mesh(
+        new THREE.BoxGeometry(louverW, upperLouverH, WALL_THICK + 0.14),
+        louverMats
+      );
+      upperLouverBand.position.set(louverCx, upperLouverY, FACADE_Z + 0.04);
+      const upperParapetCap = new THREE.Mesh(
+        new THREE.BoxGeometry(louverW + 0.1, 0.18, WALL_THICK + 0.36),
+        matCharcoalMetal
+      );
+      upperParapetCap.position.set(louverCx, BUILDING_HEIGHT_2X - 0.05, FACADE_Z + 0.08);
+      extGroup.add(louverBand, parapetCap, upperWingGlass, upperLouverBand, upperParapetCap);
+
+      // Exterior side-corner architectural return cladding extended cleanly to 2x height
+      const sideReturnLower = new THREE.Mesh(new THREE.BoxGeometry(0.16, 12.6, 12.0), matStoneExt);
+      sideReturnLower.position.set(side * 23.06, 6.3, FACADE_Z - 5.9);
+      const sideReturnUpper = new THREE.Mesh(new THREE.BoxGeometry(0.2, 1.84, 12.2), matCharcoalMetal);
+      sideReturnUpper.position.set(side * 23.08, 13.48, FACADE_Z - 5.9);
       extGroup.add(sideReturnLower, sideReturnUpper);
     });
 
-    // Central sealing spandrel directly behind the Walk-In ElBan Marquee & subtle sky-tinted clerestory glass behind the Crown
+    // Central sealing spandrel & 2nd-story center curtain glass closing cleanly up to 2x height (y = 14.40 m)
     const centerSpandrel = new THREE.Mesh(new THREE.BoxGeometry(7.5, 1.24, 0.28), matCharcoalMetal);
     centerSpandrel.position.set(0, 4.86, FACADE_Z - 0.06);
-    const centerTransom = new THREE.Mesh(new THREE.BoxGeometry(6.72, 1.46, 0.1), matTransomGlass);
-    centerTransom.position.set(0, 6.14, FACADE_Z - 0.18);
-    const centerParapet = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.14, 0.42), matCharcoalMetal);
-    centerParapet.position.set(0, 6.94, FACADE_Z - 0.06);
-    extGroup.add(centerSpandrel, centerTransom, centerParapet);
+    const centerTransom = new THREE.Mesh(new THREE.BoxGeometry(6.72, 7.1, 0.1), matTransomGlass);
+    centerTransom.position.set(0, 9.0, FACADE_Z - 0.18);
+    const centerMidBeam = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.18, 0.36), matCharcoalMetal);
+    centerMidBeam.position.set(0, 6.94, FACADE_Z - 0.06);
+    const centerUpperCrown = new THREE.Mesh(
+      new THREE.BoxGeometry(6.8, 1.72, WALL_THICK + 0.12),
+      [matCharcoalMetal, matCharcoalMetal, matCharcoalMetal, matCharcoalMetal, matLouverFace, matInteriorDrywall]
+    );
+    centerUpperCrown.position.set(0, 13.43, FACADE_Z + 0.02);
+    const centerParapet = new THREE.Mesh(new THREE.BoxGeometry(6.85, 0.18, 0.56), matCharcoalMetal);
+    centerParapet.position.set(0, BUILDING_HEIGHT_2X - 0.05, FACADE_Z + 0.06);
+    extGroup.add(centerSpandrel, centerTransom, centerMidBeam, centerUpperCrown, centerParapet);
 
     // Solid wing collision boxes across the full left & right facade walls so entry goes exclusively through the central gate portal
     this.collisionBoxes.push(
@@ -1074,16 +1219,27 @@ export class AirportSceneController {
       o.userData.componentId = 'comp-bids-display';
     });
 
-    // Ceiling Hikvision Vandal Fisheye 360° Camera mounted FLUSH directly onto Plafon (y = 7.16)
+    // Ceiling Hikvision Vandal Fisheye 360° Camera mounted FLUSH onto 2x Atrium Plafon (y = 14.32 m)
     const fisheyeMount = new THREE.Group();
-    fisheyeMount.position.set(0, 7.16, 0.55);
+    fisheyeMount.position.set(0, CEILING_UNDERSIDE_2X, 0.55);
     const fisheyeDome = createHikvisionFisheyeCamera(maxAniso, 0.45);
     fisheyeDome.scale.setScalar(1.65);
     fisheyeDome.rotation.y = 0.42;
     fisheyeMount.add(fisheyeDome);
+    const bagCamPose = computeCameraPovFromMount(
+      [-12.8, CEILING_UNDERSIDE_2X, -6.95],
+      0.42,
+      0.45,
+      0.25,
+      16,
+      66,
+      -0.36
+    );
     fisheyeMount.traverse((o) => {
       o.userData.systemId = 'sys-cctv-pids';
       o.userData.componentId = 'comp-cctv-cameras';
+      o.userData.cameraPovId = 'cam-l1-baggage-concourse';
+      o.userData.cameraPovPose = bagCamPose;
     });
 
     // Moving luggage items orbiting the carousel
@@ -1191,43 +1347,43 @@ export class AirportSceneController {
     const sharedFisheyeBand = createHikvisionFisheyeBandTexture(maxAniso);
 
     const CEILING_Y = 7.16;
+    const CEILING_ATRIUM_Y = CEILING_UNDERSIDE_2X;
 
-    // 1. 8x SONY IPELA Fixed Bullet Cameras mounted tight at the upper wall-to-Plafon junction (touching Plafon y = 7.16)
+    // 1. 12x SONY IPELA Fixed Bullet Cameras (L1 Perimeter, Exterior North Apron, Exterior South Facade, & L2 Mezanin U)
     const fixedPlacements: Array<{
       pos: [number, number, number];
       rotY: number;
       pitchX: number;
       label: string;
+      povId: string;
+      forwardOffset?: number;
+      lookDist?: number;
+      fov?: number;
     }> = [
-      // South-West Lobby Entrance Corner (inside hall behind exterior facade) -> aimed NE across Lobby & Videotron
-      { pos: [-22.45, CEILING_Y - 0.19, 15.2], rotY: 2.38, pitchX: 0.4, label: 'SW Lobby' },
-      // South-East Lobby / TOC Corner (inside hall behind exterior facade) -> aimed NW across TOC & Lobby
-      { pos: [22.45, CEILING_Y - 0.19, 15.2], rotY: -2.35, pitchX: 0.42, label: 'SE TOC' },
-      // West Wall SCP Overlook -> aimed ENE directly over CEIA WTMD + Rapiscan X-Ray
-      { pos: [-22.45, CEILING_Y - 0.19, 7.6], rotY: 1.42, pitchX: 0.44, label: 'West SCP' },
-      // East Wall Restricted Area Overlook -> aimed WNW over Access Control & MCFA
-      { pos: [22.45, CEILING_Y - 0.19, 7.8], rotY: -1.38, pitchX: 0.42, label: 'East Access' },
-      // West-North Baggage Claim Corner -> aimed NE across Baggage Carousel Belt 03
-      { pos: [-22.45, CEILING_Y - 0.19, -4.2], rotY: 1.18, pitchX: 0.4, label: 'WNW Baggage' },
-      // East-North Server Room Corner -> aimed NW across 42U ElBan Server Racks
-      { pos: [22.45, CEILING_Y - 0.19, -4.4], rotY: -1.2, pitchX: 0.42, label: 'ENE Server' },
-      // North-West Airside Glazing Corner -> aimed NNE across Pos Radio & Crash Car
-      { pos: [-22.0, CEILING_Y - 0.19, -11.2], rotY: 2.72, pitchX: 0.36, label: 'NW Apron' },
-      // North-East Airside Glazing Corner -> aimed NNW across Perimeter Fence & Apron
-      { pos: [22.0, CEILING_Y - 0.19, -11.2], rotY: -2.68, pitchX: 0.36, label: 'NE Airside' },
+      { pos: [-22.45, CEILING_Y - 0.19, 15.2], rotY: 2.38, pitchX: 0.4, label: 'SW Lobby', povId: 'cam-l1-scp-elban' },
+      { pos: [22.45, CEILING_Y - 0.19, 15.2], rotY: -2.35, pitchX: 0.42, label: 'SE TOC', povId: 'cam-l1-server-panel' },
+      { pos: [-22.45, CEILING_Y - 0.19, 7.6], rotY: 1.42, pitchX: 0.44, label: 'West SCP', povId: 'cam-l1-scp-elban', lookDist: 13, fov: 60 },
+      { pos: [22.45, CEILING_Y - 0.19, 7.8], rotY: -1.38, pitchX: 0.42, label: 'East Access', povId: 'cam-l1-server-panel' },
+      { pos: [-22.45, MEZZANINE_UNDERSIDE_Y - 0.19, -4.2], rotY: 1.18, pitchX: 0.4, label: 'WNW Baggage', povId: 'cam-l1-baggage-concourse', lookDist: 15, fov: 62 },
+      { pos: [22.45, MEZZANINE_UNDERSIDE_Y - 0.19, -4.4], rotY: -1.2, pitchX: 0.42, label: 'ENE Server', povId: 'cam-l1-server-panel' },
+      { pos: [-22.0, MEZZANINE_UNDERSIDE_Y - 0.19, -11.2], rotY: 2.72, pitchX: 0.36, label: 'NW Apron', povId: 'cam-ext-perimeter', forwardOffset: 1.05, lookDist: 14, fov: 60 },
+      { pos: [22.0, MEZZANINE_UNDERSIDE_Y - 0.19, -11.2], rotY: -2.68, pitchX: 0.36, label: 'NE Airside', povId: 'cam-ext-perimeter', forwardOffset: 1.05, lookDist: 14, fov: 60 },
+      // Exterior South Facade Cameras (EXT-01) flanking the main Walk-In Gate looking outward to Plaza
+      { pos: [-5.2, 6.1, 17.68], rotY: 0.28, pitchX: 0.24, label: 'Exterior Gate West', povId: 'cam-ext-facade', lookDist: 18, fov: 60 },
+      { pos: [5.2, 6.1, 17.68], rotY: -0.28, pitchX: 0.24, label: 'Exterior Gate East', povId: 'cam-ext-facade', lookDist: 18, fov: 60 },
+      // Lantai 2 (Mezanin U) Corner & Videotron Observation Cameras (L2-01, L2-03)
+      { pos: [-19.4, 11.4, 16.9], rotY: 2.15, pitchX: 0.32, label: 'L2 Mezanin Console', povId: 'cam-l2-mezanin-console', lookDist: 15, fov: 60 },
+      { pos: [0, 11.45, 16.85], rotY: Math.PI, pitchX: 0.12, label: 'L2 Toward Videotron', povId: 'cam-l2-videotron', lookDist: 27, fov: 54 },
     ];
 
     fixedPlacements.forEach((cfg) => {
       const mount = new THREE.Group();
       mount.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
 
-      // Upper wall/ceiling L-bracket pad anchored flush up to the Plafon underside (y = 7.16)
       const wallPad = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.34, 0.05), matBracket);
       wallPad.position.y = 0.02;
       wallPad.rotation.y = cfg.rotY;
-      const ceilingPlate = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.025, 0.22), matBracket);
-      ceilingPlate.position.y = 0.178;
-      mount.add(wallPad, ceilingPlate);
+      mount.add(wallPad);
 
       const cam = createSonyFixedBulletCamera(maxAniso, sharedSonyTextures);
       cam.scale.setScalar(1.45);
@@ -1235,29 +1391,41 @@ export class AirportSceneController {
       cam.rotation.y = cfg.rotY;
       cam.rotation.x = cfg.pitchX;
       mount.add(cam);
+
+      const exactPose = computeCameraPovFromMount(
+        cfg.pos,
+        cfg.rotY,
+        cfg.pitchX,
+        cfg.forwardOffset ?? 0.86,
+        cfg.lookDist ?? 15,
+        cfg.fov ?? 60
+      );
+      mount.traverse((o) => {
+        o.userData.cameraPovId = cfg.povId;
+        o.userData.cameraPovPose = exactPose;
+      });
       netGroup.add(mount);
       this.registerCullable(mount, cfg.pos[0], cfg.pos[1], cfg.pos[2], 1.8);
     });
 
-    // 2. 6x HIKVISION Vandal Fisheye Dome Cameras mounted FLUSH directly against the Plafon (y = 7.16)
-    // (In addition to the Baggage Claim flush ceiling Fisheye & Perimeter mast Fisheye)
+    // 2. 8x HIKVISION Vandal Fisheye Dome Cameras (L1 Soffit / Atrium + L2 Mezanin U Wings)
     const fisheyePlacements: Array<{
       pos: [number, number, number];
       rotY: number;
       lensTiltX: number;
+      povId: string;
+      lookDist?: number;
+      fov?: number;
     }> = [
-      // Security Checkpoint (SCP) overhead wide view watching WTMD + X-Ray queue
-      { pos: [-12.4, CEILING_Y, 5.5], rotY: -0.72, lensTiltX: 0.62 },
-      // Departure Lobby overhead 360° crowd monitoring above Videotron approach
-      { pos: [0, CEILING_Y, 14.5], rotY: Math.PI, lensTiltX: 0.48 },
-      // Central Concourse & Boarding Gate FIDS hub overhead
-      { pos: [0, CEILING_Y, -1.2], rotY: 0.25, lensTiltX: 0.42 },
-      // Restricted Area / Access Control & MCFA corner ceiling
-      { pos: [12.2, CEILING_Y, 5.5], rotY: -0.38, lensTiltX: 0.65 },
-      // Server Room overhead monitoring 3x 42U ElBan Racks
-      { pos: [14.8, CEILING_Y, -7.6], rotY: -0.5, lensTiltX: 0.55 },
-      // TOC Room evaluation corner ceiling
-      { pos: [14.5, CEILING_Y, 14.2], rotY: -0.82, lensTiltX: 0.6 },
+      { pos: [-12.4, isPointUnderMezzanine(-12.4, 5.5) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, 5.5], rotY: -0.72, lensTiltX: 0.62, povId: 'cam-l1-scp-elban' },
+      { pos: [0, isPointUnderMezzanine(0, 14.5) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, 14.5], rotY: Math.PI, lensTiltX: 0.48, povId: 'cam-l1-baggage-concourse' },
+      { pos: [0, isPointUnderMezzanine(0, -1.2) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, -1.2], rotY: 0.25, lensTiltX: 0.42, povId: 'cam-l1-baggage-concourse' },
+      { pos: [12.2, isPointUnderMezzanine(12.2, 5.5) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, 5.5], rotY: -0.38, lensTiltX: 0.65, povId: 'cam-l1-server-panel' },
+      { pos: [14.8, isPointUnderMezzanine(14.8, -7.6) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, -7.6], rotY: -0.5, lensTiltX: 0.55, povId: 'cam-l1-server-panel', lookDist: 10, fov: 64 },
+      { pos: [14.5, isPointUnderMezzanine(14.5, 14.2) ? MEZZANINE_UNDERSIDE_Y : CEILING_ATRIUM_Y, 14.2], rotY: -0.82, lensTiltX: 0.6, povId: 'cam-l1-server-panel' },
+      // L2 Mezanin U ceiling domes over West & East U-wings
+      { pos: [-19.4, CEILING_ATRIUM_Y, -6.5], rotY: 0.65, lensTiltX: 0.52, povId: 'cam-l2-mezanin-wings', lookDist: 16, fov: 66 },
+      { pos: [19.4, CEILING_ATRIUM_Y, -6.5], rotY: -0.65, lensTiltX: 0.52, povId: 'cam-l2-mezanin-wings', lookDist: 16, fov: 66 },
     ];
 
     fisheyePlacements.forEach((cfg) => {
@@ -1265,6 +1433,19 @@ export class AirportSceneController {
       fish.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
       fish.scale.setScalar(1.65);
       fish.rotation.y = cfg.rotY;
+      const exactPose = computeCameraPovFromMount(
+        cfg.pos,
+        cfg.rotY,
+        cfg.lensTiltX,
+        0.25,
+        cfg.lookDist ?? 15,
+        cfg.fov ?? 66,
+        -0.36
+      );
+      fish.traverse((o) => {
+        o.userData.cameraPovId = cfg.povId;
+        o.userData.cameraPovPose = exactPose;
+      });
       netGroup.add(fish);
       this.registerCullable(fish, cfg.pos[0], cfg.pos[1], cfg.pos[2], 1.8);
     });
@@ -1301,66 +1482,54 @@ export class AirportSceneController {
     const CEILING_Y = 7.16;
     const CEILING_SPK_SCALE = 1.68;
 
-    // 1. Flush-Mount 100V Ceiling Speakers recessed cleanly into the Plafon (white bezel flush at y = 7.16)
+    // 1. Flush-Mount 100V Ceiling Speakers recessed cleanly into Front Mezzanine Soffit (z >= MEZZANINE_MIN_Z) or 2x Plafon (z < MEZZANINE_MIN_Z)
     const ceilingPlacements: Array<{ zone: ZoneId; pos: [number, number] }> = [
-      // Lobby (2x)
       { zone: 'lobby', pos: [-5.5, 13.8] },
       { zone: 'lobby', pos: [5.5, 13.8] },
-      // SCP (1x overhead queue)
       { zone: 'scp', pos: [-11.6, 3.6] },
-      // Concourse (4x distributed along departure hall & boarding gates)
       { zone: 'concourse', pos: [-6.4, 1.4] },
       { zone: 'concourse', pos: [6.4, 1.4] },
       { zone: 'concourse', pos: [-5.8, -6.2] },
       { zone: 'concourse', pos: [5.8, -6.2] },
-      // Baggage Claim (2x overhead carousel & arrival approach)
       { zone: 'baggage', pos: [-12.8, -4.6] },
       { zone: 'baggage', pos: [-15.4, -9.2] },
-      // Restricted Area (1x)
       { zone: 'restricted', pos: [11.6, 3.4] },
-      // Server Room (2x)
       { zone: 'server', pos: [13.2, -7.2] },
       { zone: 'server', pos: [16.8, -7.2] },
-      // TOC Room (1x)
       { zone: 'toc', pos: [14.5, 11.4] },
     ];
 
     ceilingPlacements.forEach((cfg) => {
       const spk = createCeilingSpeakerUnit(maxAniso, sharedCeilingTex);
       spk.group.scale.setScalar(CEILING_SPK_SCALE);
-      // Back-can sits recessed in ceiling plenum so bezel trim ring touches Plafon flush at y = 7.16
-      spk.group.position.set(cfg.pos[0], CEILING_Y + 0.09 * CEILING_SPK_SCALE, cfg.pos[1]);
+      const mountY = isPointUnderMezzanine(cfg.pos[0], cfg.pos[1]) ? MEZZANINE_UNDERSIDE_Y : CEILING_UNDERSIDE_2X;
+      spk.group.position.set(cfg.pos[0], mountY + 0.09 * CEILING_SPK_SCALE, cfg.pos[1]);
       spk.group.traverse((c) => {
         if (!c.userData.isWaveEffect) c.userData.componentId = 'comp-pas-ceiling';
       });
       pasNetGroup.add(spk.group);
-      this.registerCullable(spk.group, cfg.pos[0], CEILING_Y, cfg.pos[1], 1.8);
+      this.registerCullable(spk.group, cfg.pos[0], mountY, cfg.pos[1], 1.8);
       registerSpeaker(cfg.zone, spk);
     });
 
-    // 2. Brushed-Aluminum 100V Wall Column Line-Array Speakers (Indoor Only — tight to top of walls touching Plafon y = 7.16)
+    // 2. Brushed-Aluminum 100V Wall Column Line-Array Speakers (wall-mounted on side/north walls)
     const COLUMN_SPK_SCALE = 1.38;
-    const COLUMN_TOP_Y = CEILING_Y - 0.396 * COLUMN_SPK_SCALE; // 6.61m -> top cap touches Plafon at 7.16m
+    const COLUMN_TOP_Y = CEILING_Y - 0.396 * COLUMN_SPK_SCALE;
+    const COLUMN_NORTH_Y = MEZZANINE_UNDERSIDE_Y - 0.42 * COLUMN_SPK_SCALE;
     const columnPlacements: Array<{
       zone: ZoneId;
       pos: [number, number, number];
       rotY: number;
       pitchX: number;
     }> = [
-      // Lobby flanking walls aimed down across departure hall (2x)
       { zone: 'lobby', pos: [-22.65, COLUMN_TOP_Y, 14.5], rotY: Math.PI / 2 - 0.16, pitchX: 0.24 },
       { zone: 'lobby', pos: [22.65, COLUMN_TOP_Y, 14.5], rotY: -Math.PI / 2 + 0.16, pitchX: 0.24 },
-      // SCP Security Checkpoint walls aimed down over WTMD & X-Ray lanes (2x)
       { zone: 'scp', pos: [-22.65, COLUMN_TOP_Y, 5.2], rotY: Math.PI / 2, pitchX: 0.26 },
       { zone: 'scp', pos: [-22.65, COLUMN_TOP_Y, 1.0], rotY: Math.PI / 2 + 0.12, pitchX: 0.26 },
-      // Concourse North Airside Glazing columns aimed south across Boarding Gates (2x)
-      { zone: 'concourse', pos: [-3.4, COLUMN_TOP_Y, -11.35], rotY: 0.16, pitchX: 0.24 },
-      { zone: 'concourse', pos: [3.4, COLUMN_TOP_Y, -11.35], rotY: -0.16, pitchX: 0.24 },
-      // Baggage Claim west wall aimed across Carousel Belt 03 (1x)
-      { zone: 'baggage', pos: [-22.65, COLUMN_TOP_Y, -7.8], rotY: Math.PI / 2 - 0.12, pitchX: 0.26 },
-      // Restricted Area east wall aimed down across Access Control & MCFA (1x)
+      { zone: 'concourse', pos: [-3.4, COLUMN_NORTH_Y, -11.35], rotY: 0.16, pitchX: 0.24 },
+      { zone: 'concourse', pos: [3.4, COLUMN_NORTH_Y, -11.35], rotY: -0.16, pitchX: 0.24 },
+      { zone: 'baggage', pos: [-22.65, COLUMN_NORTH_Y, -7.8], rotY: Math.PI / 2 - 0.12, pitchX: 0.26 },
       { zone: 'restricted', pos: [22.65, COLUMN_TOP_Y, 5.2], rotY: -Math.PI / 2, pitchX: 0.26 },
-      // TOC Room east wall overlooking evaluation console (inside hall cleanly under flat Plafon) (1x)
       { zone: 'toc', pos: [22.65, COLUMN_TOP_Y, 15.2], rotY: -Math.PI / 2 - 0.22, pitchX: 0.24 },
     ];
 
@@ -2109,6 +2278,9 @@ export class AirportSceneController {
       this.exteriorCoveLedMat.color.setHex(extOn ? 0xfef3c7 : 0x475569);
     }
 
+    // 5. Mezzanine Deck overhead lights
+    this.mezzanineStructure?.setNightMode(isNight);
+
     // Re-evaluate distance light & mesh culling after Day/Night or switchboard updates
     this.updateViewDistanceCulling(true);
   }
@@ -2220,14 +2392,45 @@ export class AirportSceneController {
 
   // ==================== PUBLIC CONTROLS ====================
 
+  private getVideotronRenderContext(): MilestoneRenderContext {
+    const switchesOnCount = Object.values(this.lightCircuits).filter(Boolean).length;
+    return {
+      isNight: this.timeOfDay === 'night',
+      activeLayer: this.activeLayerFilter,
+      pasActive: this.pasBroadcastMode !== 'idle',
+      switchesOnCount,
+      hdmiConnected: this.windowsDesktopState.hdmiConnected,
+      active3DCamId: this.activeCameraPovId,
+      ptzZoom: this.windowsDesktopState.milestoneZoom,
+      ptzPanX: this.windowsDesktopState.milestonePanX,
+      ptzPanY: this.windowsDesktopState.milestonePanY,
+    };
+  }
+
   public setTimeOfDay(mode: TimeOfDayMode): void {
     this.timeOfDay = mode;
     this.applyLightingState();
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext(),
+      true
+    );
   }
 
   public setLightCircuits(state: LightCircuitState): void {
     this.lightCircuits = { ...state };
     this.applyLightingState();
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext(),
+      true
+    );
   }
 
   public setPasBroadcastState(activeZones: ZoneId[], mode: PasBroadcastMode | 'idle'): void {
@@ -2256,6 +2459,312 @@ export class AirportSceneController {
         }
       });
     });
+
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext()
+    );
+  }
+
+  public rideElevator(targetFloor?: FloorLevel): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    const toFloor: FloorLevel = targetFloor ?? (this.currentFloor === 'L1' ? 'L2' : 'L1');
+    const fromFloor: FloorLevel = toFloor === 'L2' ? 'L1' : 'L2';
+    this.transitionActive = false;
+    this.transitionArcBoost = 0;
+    this.currentFloor = toFloor;
+    this.callbacks.onFloorChange?.(toFloor);
+
+    this.elevatorRide = {
+      active: true,
+      fromFloor,
+      toFloor,
+      elapsed: 0,
+      startCamPos: this.camera.position.clone(),
+      startYaw: this.yaw,
+      startPitch: this.pitch,
+    };
+  }
+
+  public setWindowsDesktopState(state: WindowsDesktopState): void {
+    this.windowsDesktopState = state;
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      state,
+      elapsed,
+      this.getVideotronRenderContext(),
+      true
+    );
+  }
+
+  public setVideotronLinkHighlight(active: boolean): void {
+    this.mezzanineStructure?.setLinkHighlight(active);
+  }
+
+  private clearVideotronFocusState(): void {
+    if (this.videotronFocusMode) {
+      this.videotronFocusMode = false;
+      this.savedPreVideotronPose = null;
+      this.targetFov = 58;
+      this.callbacks.onVideotronFocusChange?.(false);
+    }
+  }
+
+  public focusVideotronScreen(): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.elevatorRide = null;
+
+    if (!this.videotronFocusMode) {
+      this.savedPreVideotronPose = {
+        pos: this.camera.position.clone(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        floor: this.currentFloor,
+        fov: this.targetFov,
+      };
+    }
+
+    this.videotronFocusMode = true;
+    this.currentFloor = 'L2';
+    this.callbacks.onFloorChange?.('L2');
+    this.callbacks.onVideotronFocusChange?.(true);
+    this.targetFov = 52;
+    this.startCameraTransition(
+      { x: 0, y: 9.85, z: -1.75 },
+      { x: 0, y: 9.85, z: -11.2 },
+      0.25
+    );
+  }
+
+  public exitVideotronFocus(): void {
+    if (!this.videotronFocusMode) return;
+    const saved = this.savedPreVideotronPose;
+    this.videotronFocusMode = false;
+    this.savedPreVideotronPose = null;
+    this.targetFov = saved?.fov ?? 58;
+    this.callbacks.onVideotronFocusChange?.(false);
+
+    if (saved) {
+      this.currentFloor = saved.floor;
+      this.callbacks.onFloorChange?.(saved.floor);
+      this.startCameraTransition(
+        { x: saved.pos.x, y: saved.pos.y, z: saved.pos.z },
+        undefined,
+        0.4
+      );
+      this.transitionGoalYaw = saved.yaw;
+      this.transitionGoalPitch = saved.pitch;
+      this.transitionWithLook = true;
+    } else {
+      this.focusMezzanineConsole(false);
+    }
+  }
+
+  private clearCameraPovState(): void {
+    if (this.activeCameraPovId !== null) {
+      this.activeCameraPovId = null;
+      this.targetFov = 58;
+      this.savedPrePovPose = null;
+      this.callbacks.onCameraPovChange?.(null);
+    }
+  }
+
+  public jumpToCameraPov(camId: string, customPose?: CameraPov3D): void {
+    const camDef = MILESTONE_CAMERAS.find((c) => c.id === camId);
+    if (!camDef) return;
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearSeatedState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+
+    if (this.activeCameraPovId === null) {
+      this.savedPrePovPose = {
+        pos: this.camera.position.clone(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        floor: this.currentFloor,
+        fov: this.targetFov,
+      };
+    }
+
+    const pose = customPose ?? camDef.pov3D;
+    const nextFloor: FloorLevel = pose.pos.y >= MEZZANINE_TOP_Y - 0.5 ? 'L2' : 'L1';
+    this.currentFloor = nextFloor;
+    this.callbacks.onFloorChange?.(nextFloor);
+
+    this.activeCameraPovId = camDef.id;
+    this.activeCameraBaseFov = pose.fov;
+    this.targetFov = pose.fov;
+    this.callbacks.onCameraPovChange?.(camDef.id);
+    this.startCameraTransition(pose.pos, pose.lookAt, 0.2);
+
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext(),
+      true
+    );
+  }
+
+  public setCameraPovZoom(zoom: number): void {
+    if (!this.activeCameraPovId) return;
+    this.targetFov = THREE.MathUtils.clamp(
+      this.activeCameraBaseFov / Math.max(0.8, Math.min(2.8, zoom)),
+      22,
+      72
+    );
+  }
+
+  public exitCameraPov(): void {
+    if (this.activeCameraPovId === null) return;
+    const saved = this.savedPrePovPose;
+    this.activeCameraPovId = null;
+    this.targetFov = saved?.fov ?? 58;
+    this.savedPrePovPose = null;
+    this.callbacks.onCameraPovChange?.(null);
+
+    if (saved) {
+      this.currentFloor = saved.floor;
+      this.callbacks.onFloorChange?.(saved.floor);
+      this.startCameraTransition(
+        { x: saved.pos.x, y: saved.pos.y, z: saved.pos.z },
+        undefined,
+        0.5
+      );
+      this.transitionGoalYaw = saved.yaw;
+      this.transitionGoalPitch = saved.pitch;
+      this.transitionWithLook = true;
+    } else {
+      this.setFloorLevel(this.currentFloor);
+    }
+
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext(),
+      true
+    );
+  }
+
+  private clearSeatedState(): void {
+    if (this.seatedChairId !== null) {
+      this.seatedChairId = null;
+      this.callbacks.onSeatedChairChange?.(null);
+    }
+  }
+
+  public sitInChair(
+    chairId: MezzanineChairId,
+    seatPos: { x: number; y: number; z: number },
+    lookTarget: { x: number; y: number; z: number }
+  ): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.elevatorCabinY = MEZZANINE_TOP_Y;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
+
+    const floorChanged = this.currentFloor !== 'L2';
+    this.currentFloor = 'L2';
+    this.callbacks.onFloorChange?.('L2');
+
+    this.seatedChairId = chairId;
+    this.callbacks.onSeatedChairChange?.(chairId);
+    this.startCameraTransition(seatPos, lookTarget, floorChanged ? 1.15 : 0);
+  }
+
+  public standUpFromChair(): void {
+    if (this.seatedChairId === null) return;
+    this.clearSeatedState();
+    const standX = THREE.MathUtils.clamp(this.camera.position.x, -2.6, 2.6);
+    this.startCameraTransition({
+      x: standX,
+      y: MEZZANINE_EYE_Y,
+      z: 12.18,
+    });
+  }
+
+  public focusMezzanineConsole(highlightLink = true): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.elevatorCabinY = MEZZANINE_TOP_Y;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
+    this.mezzanineStructure?.setLinkHighlight(highlightLink);
+
+    const floorChanged = this.currentFloor !== 'L2';
+    this.currentFloor = 'L2';
+    this.callbacks.onFloorChange?.('L2');
+    this.startCameraTransition(
+      { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+      { x: 0, y: 5.8, z: -7.5 },
+      floorChanged ? 1.35 : 0
+    );
+  }
+
+  public setFloorLevel(floor: FloorLevel): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.elevatorCabinY = floor === 'L2' ? MEZZANINE_TOP_Y : 0;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
+
+    const floorChanged = this.currentFloor !== floor;
+    this.currentFloor = floor;
+    this.callbacks.onFloorChange?.(floor);
+
+    if (floor === 'L2') {
+      this.startCameraTransition(
+        { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+        { x: 0, y: 5.8, z: -7.5 },
+        floorChanged ? 1.35 : 0
+      );
+    } else {
+      const zone = ZONE_MAP[this.activeZoneId] ?? ZONE_MAP.lobby;
+      this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, floorChanged ? 1.15 : 0);
+    }
   }
 
   public skipIntro(): void {
@@ -2272,7 +2781,19 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
-    this.startCameraTransition(zone.cameraPosition, zone.cameraTarget);
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.elevatorCabinY = 0;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(0, 0, 0);
+
+    const floorChanged = this.currentFloor !== 'L1';
+    this.currentFloor = 'L1';
+    this.callbacks.onFloorChange?.('L1');
+    this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, floorChanged ? 1.15 : 0);
     if (this.activeZoneId !== zoneId) {
       this.activeZoneId = zoneId;
       this.callbacks.onZoneChange(zoneId);
@@ -2286,7 +2807,19 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
-    this.startCameraTransition(sys.inspectFocusPosition, sys.inspectFocusTarget);
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.elevatorCabinY = 0;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(0, 0, 0);
+
+    const floorChanged = this.currentFloor !== 'L1';
+    this.currentFloor = 'L1';
+    this.callbacks.onFloorChange?.('L1');
+    this.startCameraTransition(sys.inspectFocusPosition, sys.inspectFocusTarget, floorChanged ? 1.15 : 0);
     if (this.activeZoneId !== sys.zoneId) {
       this.activeZoneId = sys.zoneId;
       this.callbacks.onZoneChange(sys.zoneId);
@@ -2330,9 +2863,23 @@ export class AirportSceneController {
         });
       });
     });
+
+    const elapsed = this.clock.getElapsedTime();
+    this.lastVideotronDrawSec = elapsed;
+    this.mezzanineStructure?.updateVideotronScreen(
+      this.windowsDesktopState,
+      elapsed,
+      this.getVideotronRenderContext()
+    );
   }
 
-  private startCameraTransition(pos: { x: number; y: number; z: number }, lookAt?: { x: number; y: number; z: number }): void {
+  private startCameraTransition(
+    pos: { x: number; y: number; z: number },
+    lookAt?: { x: number; y: number; z: number },
+    arcBoost = 0
+  ): void {
+    this.transitionStartPos.copy(this.camera.position);
+    this.transitionArcBoost = arcBoost;
     this.transitionGoalPos.set(pos.x, pos.y, pos.z);
     if (lookAt) {
       const dx = lookAt.x - pos.x;
@@ -2340,7 +2887,7 @@ export class AirportSceneController {
       const dz = lookAt.z - pos.z;
       const horiz = Math.sqrt(dx * dx + dz * dz);
       this.transitionGoalYaw = Math.atan2(-dx, -dz);
-      this.transitionGoalPitch = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -0.65, 0.55);
+      this.transitionGoalPitch = THREE.MathUtils.clamp(Math.atan2(dy, horiz), -0.95, 0.55);
       this.transitionWithLook = true;
     } else {
       this.transitionWithLook = false;
@@ -2384,7 +2931,7 @@ export class AirportSceneController {
       const dy = e.clientY - this.lastPointerY;
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2) this.dragMoved = true;
       this.yaw -= dx * 0.0042;
-      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -0.72, 1.15);
+      this.pitch = THREE.MathUtils.clamp(this.pitch - dy * 0.0036, -1.02, 1.15);
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
       this.setHoveredObject(null);
@@ -2413,6 +2960,52 @@ export class AirportSceneController {
       this.floorReticle.visible = false;
       this.renderer.domElement.style.cursor = 'pointer';
       this.setHoveredObject(this.resolveHoverTarget(hitObj));
+      if (hitObj.userData.isElevatorControl) {
+        this.callbacks.onHoverTelemetry({
+          systemId: 'sys-fids-pas',
+          elevatorFloorTarget: this.currentFloor === 'L1' ? 'L2' : 'L1',
+          screenX: e.clientX,
+          screenY: e.clientY,
+        });
+        return;
+      }
+      if (hitObj.userData.isGamingChair) {
+        this.mezzanineStructure?.setLinkHighlight(false);
+        this.callbacks.onHoverTelemetry({
+          systemId: 'sys-fids-pas',
+          gamingChairId: hitObj.userData.chairId as MezzanineChairId,
+          screenX: e.clientX,
+          screenY: e.clientY,
+        });
+        return;
+      }
+      if (hitObj.userData.isWindowsVideotron) {
+        const target = hitObj.userData.consoleTarget as HoverTelemetryData['consoleTarget'];
+        this.mezzanineStructure?.setLinkHighlight(
+          target === 'main-laptop' || target === 'videotron'
+        );
+        let uvActionLabel: string | undefined;
+        if (hitObj.userData.isVideotronScreenSurface && firstEquipHit.uv) {
+          const uvHit = evaluateVideotronUvInteraction(
+            firstEquipHit.uv.x,
+            firstEquipHit.uv.y,
+            this.windowsDesktopState
+          );
+          if (uvHit.interactive) {
+            uvActionLabel = uvHit.label_id;
+          }
+        }
+        this.callbacks.onHoverTelemetry({
+          systemId: 'sys-fids-pas',
+          isWindowsVideotron: true,
+          consoleTarget: target,
+          uvActionLabel,
+          screenX: e.clientX,
+          screenY: e.clientY,
+        });
+        return;
+      }
+      this.mezzanineStructure?.setLinkHighlight(false);
       if (hitObj.userData.lightSwitchCircuitId) {
         this.callbacks.onHoverTelemetry({
           systemId: 'sys-fids-pas',
@@ -2443,6 +3036,16 @@ export class AirportSceneController {
         });
         return;
       }
+      if (hitObj.userData.cameraPovId) {
+        this.callbacks.onHoverTelemetry({
+          systemId: 'sys-cctv-pids',
+          componentId: 'comp-cctv-cameras',
+          cameraPovId: hitObj.userData.cameraPovId as string,
+          screenX: e.clientX,
+          screenY: e.clientY,
+        });
+        return;
+      }
       if (hitObj.userData.systemId) {
         this.callbacks.onHoverTelemetry({
           systemId: hitObj.userData.systemId,
@@ -2454,15 +3057,20 @@ export class AirportSceneController {
       }
     }
 
+    this.mezzanineStructure?.setLinkHighlight(false);
     this.setHoveredObject(null);
     this.callbacks.onHoverTelemetry(null);
 
-    // Check walkable floor hover for click-to-teleport reticle
-    const floorHits = this.raycaster.intersectObject(this.floorMesh, false);
+    // Check walkable floor hover for click-to-teleport reticle (L1 terminal floor or L2 U-shaped mezzanine floor)
+    const floorTarget: THREE.Object3D =
+      this.currentFloor === 'L2' && this.mezzanineStructure
+        ? this.mezzanineStructure.deckGroup
+        : this.floorMesh;
+    const floorHits = this.raycaster.intersectObject(floorTarget, true);
     if (floorHits.length > 0 && floorHits[0].distance < MAX_INTERACT_DIST) {
       const pt = floorHits[0].point;
       if (this.isWalkablePoint(pt.x, pt.z)) {
-        this.floorReticle.position.set(pt.x, 0.03, pt.z);
+        this.floorReticle.position.set(pt.x, this.currentFloor === 'L2' ? 6.83 : 0.03, pt.z);
         this.floorReticle.visible = true;
         this.renderer.domElement.style.cursor = 'pointer';
         return;
@@ -2473,6 +3081,9 @@ export class AirportSceneController {
   }
 
   private resolveHoverTarget(hitObj: THREE.Object3D): THREE.Object3D | null {
+    if (hitObj.userData.isElevatorControl || hitObj.userData.isWindowsVideotron || hitObj.userData.isGamingChair) {
+      return null;
+    }
     if (hitObj.userData.lightSwitchCircuitId) {
       return hitObj;
     }
@@ -2523,6 +3134,47 @@ export class AirportSceneController {
     const firstEquipHit = equipHits.find((h) => h.distance < MAX_INTERACT_DIST && this.isObjectTreeVisible(h.object));
     if (firstEquipHit) {
       const hitObj = firstEquipHit.object;
+      if (hitObj.userData.isElevatorControl) {
+        this.rideElevator();
+        return;
+      }
+      if (hitObj.userData.isGamingChair) {
+        const chairId = hitObj.userData.chairId as MezzanineChairId;
+        const seatPos = hitObj.userData.chairSeatEyeWorld as { x: number; y: number; z: number };
+        const lookTarget = hitObj.userData.chairLookTargetWorld as { x: number; y: number; z: number };
+        this.sitInChair(chairId, seatPos, lookTarget);
+        return;
+      }
+      if (hitObj.userData.isWindowsVideotron) {
+        const target = hitObj.userData.consoleTarget as HoverTelemetryData['consoleTarget'];
+        if (hitObj.userData.isVideotronScreenSurface) {
+          if (!this.videotronFocusMode) {
+            this.focusVideotronScreen();
+            return;
+          }
+          if (firstEquipHit.uv) {
+            const action = evaluateVideotronUvInteraction(
+              firstEquipHit.uv.x,
+              firstEquipHit.uv.y,
+              this.windowsDesktopState
+            );
+            if (action.jumpToCamId) {
+              this.jumpToCameraPov(action.jumpToCamId);
+              return;
+            }
+            if (action.patch) {
+              const nextState = { ...this.windowsDesktopState, ...action.patch };
+              this.setWindowsDesktopState(nextState);
+              this.callbacks.onWindowsStatePatch?.(action.patch);
+              return;
+            }
+          }
+          return;
+        }
+        this.mezzanineStructure?.setLinkHighlight(true);
+        this.callbacks.onOpenWindowsVideotron?.(target);
+        return;
+      }
       if (hitObj.userData.lightSwitchCircuitId) {
         this.callbacks.onToggleLightCircuit?.(hitObj.userData.lightSwitchCircuitId as LightCircuitId);
         return;
@@ -2535,18 +3187,36 @@ export class AirportSceneController {
         this.callbacks.onOpenServerRackTwin?.();
         return;
       }
+      if (hitObj.userData.cameraPovId) {
+        this.jumpToCameraPov(
+          hitObj.userData.cameraPovId as string,
+          hitObj.userData.cameraPovPose as CameraPov3D | undefined
+        );
+        return;
+      }
       if (hitObj.userData.systemId) {
         this.callbacks.onSelectSystem(hitObj.userData.systemId, hitObj.userData.componentId);
         return;
       }
     }
 
-    // 2. Click walkable floor to glide-teleport
-    const floorHits = this.raycaster.intersectObject(this.floorMesh, false);
+    // 2. Click walkable floor to glide-teleport (on L1 or L2 U-Shaped Mezzanine)
+    const floorTarget: THREE.Object3D =
+      this.currentFloor === 'L2' && this.mezzanineStructure
+        ? this.mezzanineStructure.deckGroup
+        : this.floorMesh;
+    const floorHits = this.raycaster.intersectObject(floorTarget, true);
     if (floorHits.length > 0 && floorHits[0].distance < MAX_INTERACT_DIST) {
       const pt = floorHits[0].point;
       if (this.isWalkablePoint(pt.x, pt.z)) {
-        this.startCameraTransition({ x: pt.x, y: 1.75, z: pt.z });
+        this.clearSeatedState();
+        this.clearCameraPovState();
+        this.clearVideotronFocusState();
+        this.startCameraTransition({
+          x: pt.x,
+          y: this.currentFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75,
+          z: pt.z,
+        });
       }
     }
   }
@@ -2554,6 +3224,18 @@ export class AirportSceneController {
   private handleWheel(e: WheelEvent): void {
     if (this.introPlaying) return;
     e.preventDefault();
+    if (this.activeCameraPovId !== null) {
+      this.targetFov = THREE.MathUtils.clamp(this.targetFov + Math.sign(e.deltaY) * 4, 22, 72);
+      return;
+    }
+    if (this.videotronFocusMode) {
+      this.targetFov = THREE.MathUtils.clamp(this.targetFov + Math.sign(e.deltaY) * 3, 28, 66);
+      return;
+    }
+    if (this.seatedChairId !== null) {
+      this.standUpFromChair();
+      return;
+    }
     this.transitionActive = false;
     const step = -Math.sign(e.deltaY) * 1.15;
     _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
@@ -2562,12 +3244,33 @@ export class AirportSceneController {
     if (this.isWalkablePoint(nx, nz)) {
       this.camera.position.x = nx;
       this.camera.position.z = nz;
-      this.detectNearestZone();
+      if (this.currentFloor === 'L1') this.detectNearestZone();
     }
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if (
+      this.videotronFocusMode &&
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
+    ) {
+      this.exitVideotronFocus();
+      return;
+    }
+    if (
+      this.activeCameraPovId !== null &&
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
+    ) {
+      this.exitCameraPov();
+      return;
+    }
+    if (
+      this.seatedChairId !== null &&
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
+    ) {
+      this.standUpFromChair();
+      return;
+    }
     this.keys.add(e.code);
     if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
       this.transitionActive = false;
@@ -2580,6 +3283,9 @@ export class AirportSceneController {
   }
 
   private isWalkablePoint(x: number, z: number): boolean {
+    if (this.currentFloor === 'L2') {
+      return this.mezzanineStructure ? this.mezzanineStructure.isWalkableOnMezzanine(x, z) : false;
+    }
     if (x < -21.2 || x > 21.2 || z < -16.8 || z > 30.0) return false;
     for (const box of this.collisionBoxes) {
       if (x > box.minX && x < box.maxX && z > box.minZ && z < box.maxZ) {
@@ -2650,48 +3356,176 @@ export class AirportSceneController {
         }
       }
     } else {
-      if (this.transitionActive) {
-        const posLambda = 5.5;
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.transitionGoalPos.x, posLambda, delta);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.transitionGoalPos.y, posLambda, delta);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.transitionGoalPos.z, posLambda, delta);
+      if (this.elevatorRide?.active) {
+        const ride = this.elevatorRide;
+        ride.elapsed += delta;
+        const t = ride.elapsed;
+        const fromCabinY = ride.fromFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
+        const toCabinY = ride.toFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
+        const fromEyeY = ride.fromFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
+        const toEyeY = ride.toFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
+        const enterYaw = -Math.PI / 2; // facing +X out of the Lift portal
+        const exitYaw = ride.toFloor === 'L2' ? -0.28 : -0.35; // L2 looks across the U-shaped atrium toward Console & Videotron
 
-        if (this.transitionWithLook) {
-          // Shortest angular delta for yaw
-          let yawDiff = this.transitionGoalYaw - this.yaw;
-          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-          this.yaw += yawDiff * (1 - Math.exp(-posLambda * delta));
-          this.pitch = THREE.MathUtils.damp(this.pitch, this.transitionGoalPitch, posLambda, delta);
-        }
+        const lerpAngle = (a: number, b: number, f: number) => {
+          let diff = b - a;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          return a + diff * f;
+        };
 
-        if (this.camera.position.distanceToSquared(this.transitionGoalPos) < 0.0025) {
-          this.transitionActive = false;
+        if (t < 0.75) {
+          // Phase 1: Open start door & glide camera into glass cabin
+          const p = THREE.MathUtils.smoothstep(t, 0, 0.75);
+          this.elevatorCabinY = fromCabinY;
+          const doorOpen = THREE.MathUtils.smoothstep(t, 0, 0.32);
+          this.elevatorDoorL1Open = ride.fromFloor === 'L1' ? doorOpen : 0;
+          this.elevatorDoorL2Open = ride.fromFloor === 'L2' ? doorOpen : 0;
+          this.camera.position.set(
+            THREE.MathUtils.lerp(ride.startCamPos.x, LIFT_CENTER_X + 0.12, p),
+            THREE.MathUtils.lerp(ride.startCamPos.y, fromEyeY, p),
+            THREE.MathUtils.lerp(ride.startCamPos.z, LIFT_CENTER_Z, p)
+          );
+          this.yaw = lerpAngle(ride.startYaw, enterYaw, p);
+          this.pitch = THREE.MathUtils.lerp(ride.startPitch, -0.04, p);
+        } else if (t < 1.1) {
+          // Phase 2: Close start door cleanly
+          const p = THREE.MathUtils.smoothstep(t, 0.75, 1.1);
+          this.elevatorCabinY = fromCabinY;
+          this.elevatorDoorL1Open = ride.fromFloor === 'L1' ? 1 - p : 0;
+          this.elevatorDoorL2Open = ride.fromFloor === 'L2' ? 1 - p : 0;
+          this.camera.position.set(LIFT_CENTER_X + 0.12, fromEyeY, LIFT_CENTER_Z);
+          this.yaw = enterYaw;
+          this.pitch = -0.04;
+        } else if (t < 2.75) {
+          // Phase 3: Smooth vertical elevator ride inside glass shaft
+          const p = THREE.MathUtils.smoothstep(t, 1.1, 2.75);
+          this.elevatorCabinY = THREE.MathUtils.lerp(fromCabinY, toCabinY, p);
+          this.elevatorDoorL1Open = 0;
+          this.elevatorDoorL2Open = 0;
+          this.camera.position.set(
+            LIFT_CENTER_X + 0.12,
+            THREE.MathUtils.lerp(fromEyeY, toEyeY, p),
+            LIFT_CENTER_Z
+          );
+          this.yaw = enterYaw;
+          this.pitch = THREE.MathUtils.lerp(-0.04, -0.1, p);
+        } else if (t < 3.65) {
+          // Phase 4: Open arrival door & step smoothly onto target floor
+          this.elevatorCabinY = toCabinY;
+          const doorOpen = THREE.MathUtils.smoothstep(t, 2.75, 3.1);
+          this.elevatorDoorL1Open = ride.toFloor === 'L1' ? doorOpen : 0;
+          this.elevatorDoorL2Open = ride.toFloor === 'L2' ? doorOpen : 0;
+          const p = THREE.MathUtils.smoothstep(t, 2.9, 3.65);
+          this.camera.position.set(
+            THREE.MathUtils.lerp(LIFT_CENTER_X + 0.12, -4.4, p),
+            toEyeY,
+            THREE.MathUtils.lerp(LIFT_CENTER_Z, 12.2, p)
+          );
+          this.yaw = lerpAngle(enterYaw, exitYaw, p);
+          this.pitch = THREE.MathUtils.lerp(-0.1, -0.14, p);
+        } else {
+          this.elevatorCabinY = toCabinY;
+          this.elevatorRide = null;
         }
+        this.mezzanineStructure?.setElevatorPose(
+          this.elevatorCabinY,
+          this.elevatorDoorL1Open,
+          this.elevatorDoorL2Open
+        );
       } else {
-        // WASD / Arrow free-walk movement
-        const fwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
-          (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-        const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
-          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        // Gently close landing doors if still open after exiting Lift
+        if (this.elevatorDoorL1Open > 0.005 || this.elevatorDoorL2Open > 0.005) {
+          this.elevatorDoorL1Open = THREE.MathUtils.damp(this.elevatorDoorL1Open, 0, 6, delta);
+          this.elevatorDoorL2Open = THREE.MathUtils.damp(this.elevatorDoorL2Open, 0, 6, delta);
+          if (this.elevatorDoorL1Open < 0.005) this.elevatorDoorL1Open = 0;
+          if (this.elevatorDoorL2Open < 0.005) this.elevatorDoorL2Open = 0;
+          this.mezzanineStructure?.setElevatorPose(
+            this.elevatorCabinY,
+            this.elevatorDoorL1Open,
+            this.elevatorDoorL2Open
+          );
+        }
 
-        if (fwd !== 0 || strafe !== 0) {
-          _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
-          _right.crossVectors(_forward, _up).normalize();
-          _move.set(0, 0, 0).addScaledVector(_forward, fwd).addScaledVector(_right, strafe);
-          if (_move.lengthSq() > 0.001) {
-            _move.normalize().multiplyScalar(6.4 * delta);
-            const nx = this.camera.position.x + _move.x;
-            const nz = this.camera.position.z + _move.z;
-            if (this.isWalkablePoint(nx, this.camera.position.z)) this.camera.position.x = nx;
-            if (this.isWalkablePoint(this.camera.position.x, nz)) this.camera.position.z = nz;
-            this.detectNearestZone();
+        if (this.transitionActive) {
+          const posLambda = 5.5;
+          this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.transitionGoalPos.x, posLambda, delta);
+          this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.transitionGoalPos.z, posLambda, delta);
+
+          let arcOffset = 0;
+          if (this.transitionArcBoost > 0.01) {
+            const totalLen = Math.hypot(
+              this.transitionGoalPos.x - this.transitionStartPos.x,
+              this.transitionGoalPos.z - this.transitionStartPos.z
+            );
+            if (totalLen > 0.5) {
+              const remLen = Math.hypot(
+                this.transitionGoalPos.x - this.camera.position.x,
+                this.transitionGoalPos.z - this.camera.position.z
+              );
+              const prog = THREE.MathUtils.clamp(1 - remLen / totalLen, 0, 1);
+              arcOffset = Math.sin(prog * Math.PI) * this.transitionArcBoost;
+            }
+          }
+          this.camera.position.y = THREE.MathUtils.damp(
+            this.camera.position.y,
+            this.transitionGoalPos.y + arcOffset,
+            posLambda,
+            delta
+          );
+
+          let yawRemain = 0;
+          if (this.transitionWithLook) {
+            // Shortest angular delta for yaw
+            let yawDiff = this.transitionGoalYaw - this.yaw;
+            while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+            while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+            this.yaw += yawDiff * (1 - Math.exp(-posLambda * delta));
+            yawRemain = Math.abs(yawDiff);
+            this.pitch = THREE.MathUtils.damp(this.pitch, this.transitionGoalPitch, posLambda, delta);
+          }
+
+          if (
+            this.camera.position.distanceToSquared(this.transitionGoalPos) < 0.0025 &&
+            (!this.transitionWithLook || yawRemain < 0.015)
+          ) {
+            this.transitionActive = false;
+            this.transitionArcBoost = 0;
+          }
+        } else {
+          // WASD / Arrow free-walk movement
+          const fwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+            (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+          const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+            (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+
+          if (fwd !== 0 || strafe !== 0) {
+            _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)).normalize();
+            _right.crossVectors(_forward, _up).normalize();
+            _move.set(0, 0, 0).addScaledVector(_forward, fwd).addScaledVector(_right, strafe);
+            if (_move.lengthSq() > 0.001) {
+              _move.normalize().multiplyScalar(6.4 * delta);
+              const nx = this.camera.position.x + _move.x;
+              const nz = this.camera.position.z + _move.z;
+              if (this.isWalkablePoint(nx, this.camera.position.z)) this.camera.position.x = nx;
+              if (this.isWalkablePoint(this.camera.position.x, nz)) this.camera.position.z = nz;
+              if (this.currentFloor === 'L1') this.detectNearestZone();
+            }
           }
         }
       }
 
       this.camera.rotation.y = this.yaw;
       this.camera.rotation.x = this.pitch;
+    }
+
+    // Smoothly damp camera FOV for optical PTZ camera POV zoom
+    if (Math.abs(this.camera.fov - this.targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.targetFov, 7, delta);
+      this.camera.updateProjectionMatrix();
+    } else if (this.camera.fov !== this.targetFov) {
+      this.camera.fov = this.targetFov;
+      this.camera.updateProjectionMatrix();
     }
 
     // Keep Night Sky dome anchored around the viewer so stars & moon stay inside CAMERA_FAR_CLIP
@@ -2743,6 +3577,24 @@ export class AirportSceneController {
       if (!this.baggageHallGroup || this.baggageHallGroup.visible) {
         this.bidsUpdater?.(d);
       }
+    }
+
+    // Live refresh of Back-Wall Windows Videotron & Mezzanine Laptop Screen (visibility-gated + dirty-checked)
+    const vtLikelyVisible =
+      this.videotronFocusMode ||
+      this.currentFloor === 'L2' ||
+      this.camera.position.z > -15.5;
+    if (
+      !this.introPlaying &&
+      vtLikelyVisible &&
+      (this.lastVideotronDrawSec < 0 || elapsed - this.lastVideotronDrawSec >= 0.5)
+    ) {
+      this.lastVideotronDrawSec = elapsed;
+      this.mezzanineStructure?.updateVideotronScreen(
+        this.windowsDesktopState,
+        elapsed,
+        this.getVideotronRenderContext()
+      );
     }
 
     // Animate live 3D PAS acoustic soundwave rings only for nearby visible speakers
@@ -2888,6 +3740,9 @@ export class AirportSceneController {
       rack.dispose();
     }
     this.serverRoomRacks = [];
+
+    this.mezzanineStructure?.dispose();
+    this.mezzanineStructure = null;
 
     disposeObject3D(this.scene);
     this.renderer.dispose();

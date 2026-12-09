@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
+  Cable,
+  Camera,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   FastForward,
+  Laptop,
   Layers,
+  Monitor,
   MousePointerClick,
+  PictureInPicture2,
   Server,
+  X,
 } from 'lucide-react';
 import { DirectoryView } from './components/DirectoryView';
 import { EquipmentInspectorModal } from './components/EquipmentInspectorModal';
@@ -13,6 +22,7 @@ import { PasControllerPanel } from './components/PasControllerPanel';
 import { ServerRackDigitalTwinModal } from './components/ServerRackDigitalTwinModal';
 import { TOCEvaluationModal } from './components/TOCEvaluationModal';
 import { LIGHT_CIRCUIT_META, TopHeader } from './components/TopHeader';
+import { WindowsVideotronModal } from './components/WindowsVideotronModal';
 import {
   COMPONENT_MAP,
   SUBSYSTEM_LAYER_LABELS,
@@ -20,7 +30,7 @@ import {
   SYSTEM_MAP,
 } from './data/curriculum';
 import { ZONE_MAP } from './data/zones';
-import { AirportSceneController } from './three/AirportScene';
+import { AirportSceneController, FloorLevel } from './three/AirportScene';
 import {
   AssessmentAttempt,
   ElectronicComponent,
@@ -29,11 +39,18 @@ import {
   LearningProgressState,
   LightCircuitId,
   LightCircuitState,
+  MezzanineChairId,
   SubsystemLayer,
   SystemId,
   TimeOfDayMode,
   ZoneId,
 } from './types/elban';
+import {
+  createDefaultWindowsState,
+  createLayoutWindows,
+  MILESTONE_CAMERAS,
+  WindowsDesktopState,
+} from './types/windowsVideotron';
 import {
   PasBroadcastMode,
   playLogbookConfirm,
@@ -71,6 +88,7 @@ export default function App() {
   const [lang, setLang] = useState<Language>('id');
   const [viewMode, setViewMode] = useState<'3d' | 'directory'>('3d');
   const [currentZoneId, setCurrentZoneId] = useState<ZoneId>('lobby');
+  const [activeFloor, setActiveFloor] = useState<FloorLevel>('L1');
   const [introPlaying, setIntroPlaying] = useState(true);
   const [introTourZoneId, setIntroTourZoneId] = useState<ZoneId>('lobby');
   const [progress, setProgress] = useState<LearningProgressState>(loadSavedProgress);
@@ -95,6 +113,18 @@ export default function App() {
   } | null>(null);
   const [tocModalOpen, setTocModalOpen] = useState(false);
   const [serverRackModalOpen, setServerRackModalOpen] = useState(false);
+  const [windowsModalOpen, setWindowsModalOpen] = useState(false);
+  const [windowsState, setWindowsState] = useState<WindowsDesktopState>(createDefaultWindowsState);
+  const [windowsConsoleSource, setWindowsConsoleSource] =
+    useState<HoverTelemetryData['consoleTarget']>('main-laptop');
+  const [videotronFocusMode, setVideotronFocusMode] = useState(false);
+  const [seatedChairId, setSeatedChairId] = useState<MezzanineChairId | null>(null);
+  const [activeCameraPovId, setActiveCameraPovId] = useState<string | null>(null);
+  const [cameraPovDrawerOpen, setCameraPovDrawerOpen] = useState(false);
+  const [cameraPovZoom, setCameraPovZoom] = useState<number>(1.0);
+  const [pasActive, setPasActive] = useState(false);
+
+  const switchesOnCount = Object.values(lightCircuits).filter(Boolean).length;
 
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const sceneCtrlRef = useRef<AirportSceneController | null>(null);
@@ -129,6 +159,19 @@ export default function App() {
           setProgress((prev) => ({ ...prev, lastVisitedZoneId: zoneId }));
           showZoneToast(zoneId);
         },
+        onFloorChange: (floor) => {
+          setActiveFloor(floor);
+        },
+        onSeatedChairChange: (chairId) => {
+          setSeatedChairId(chairId);
+        },
+        onCameraPovChange: (camId) => {
+          setActiveCameraPovId(camId);
+          setCameraPovZoom(1.0);
+        },
+        onVideotronFocusChange: (focused) => {
+          setVideotronFocusMode(focused);
+        },
         onIntroStateChange: (playing) => {
           setIntroPlaying(playing);
         },
@@ -149,6 +192,31 @@ export default function App() {
         onOpenServerRackTwin: () => {
           setHoverTelemetry(null);
           setServerRackModalOpen(true);
+        },
+        onWindowsStatePatch: (patch) => {
+          setWindowsState((prev) => ({ ...prev, ...patch }));
+        },
+        onOpenWindowsVideotron: (target) => {
+          setHoverTelemetry(null);
+          const src = target ?? 'main-laptop';
+          setWindowsConsoleSource(src);
+          if (src === 'left-laptop') {
+            setWindowsState((prev) => ({
+              ...prev,
+              layoutPreset: 'focus-chrome',
+              activeApp: 'chrome',
+              chromeTab: 'telemetry',
+              windows: createLayoutWindows('focus-chrome'),
+            }));
+          } else if (src === 'right-laptop') {
+            setWindowsState((prev) => ({
+              ...prev,
+              layoutPreset: 'focus-map',
+              activeApp: 'map',
+              windows: createLayoutWindows('focus-map'),
+            }));
+          }
+          setWindowsModalOpen(true);
         },
         onToggleLightCircuit: (circuitId) => {
           setLightCircuits((prev) => {
@@ -187,6 +255,11 @@ export default function App() {
     sceneCtrlRef.current?.setLightCircuits(lightCircuits);
   }, [lightCircuits]);
 
+  // Sync Mezzanine Laptop Windows Desktop state live to 3D Back-Wall Videotron & Laptop Screen
+  useEffect(() => {
+    sceneCtrlRef.current?.setWindowsDesktopState(windowsState);
+  }, [windowsState]);
+
   const handleToggleTimeOfDay = useCallback(() => {
     setTimeOfDay((prev) => {
       const next: TimeOfDayMode = prev === 'day' ? 'night' : 'day';
@@ -214,7 +287,14 @@ export default function App() {
     });
   }, []);
 
-  // Keyboard shortcuts: 'H' toggle bottom dock, 'N' toggle Day/Night Mode
+  const handleSelectFloor = useCallback((floor: FloorLevel) => {
+    setViewMode('3d');
+    setInspectedTarget(null);
+    setActiveFloor(floor);
+    sceneCtrlRef.current?.setFloorLevel(floor);
+  }, []);
+
+  // Keyboard shortcuts: 'H' toggle bottom dock, 'N' toggle Day/Night Mode, '1'/'2'/'M' switch floor
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
@@ -222,16 +302,27 @@ export default function App() {
         setDockExpanded((v) => !v);
       } else if (e.key === 'n' || e.key === 'N') {
         handleToggleTimeOfDay();
+      } else if (e.key === '1') {
+        handleSelectFloor('L1');
+      } else if (e.key === '2') {
+        handleSelectFloor('L2');
+      } else if (e.key === 'm' || e.key === 'M') {
+        setActiveFloor((prev) => {
+          const next: FloorLevel = prev === 'L1' ? 'L2' : 'L1';
+          sceneCtrlRef.current?.setFloorLevel(next);
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleToggleTimeOfDay]);
+  }, [handleToggleTimeOfDay, handleSelectFloor]);
 
   const handleSelectZone = useCallback(
     (zoneId: ZoneId) => {
       setViewMode('3d');
       setInspectedTarget(null);
+      setActiveFloor('L1');
       setCurrentZoneId(zoneId);
       sceneCtrlRef.current?.teleportToZone(zoneId);
       showZoneToast(zoneId);
@@ -269,6 +360,7 @@ export default function App() {
 
   const handlePasBroadcastStateChange = useCallback(
     (activeZones: ZoneId[], mode: PasBroadcastMode | 'idle') => {
+      setPasActive(mode !== 'idle' && activeZones.length > 0);
       sceneCtrlRef.current?.setPasBroadcastState(activeZones, mode);
     },
     []
@@ -279,6 +371,7 @@ export default function App() {
       setViewMode('3d');
       setTocModalOpen(false);
       setInspectedTarget(null);
+      setActiveFloor('L1');
       setActiveLayerFilter(component.subsystemLayer);
       if (component.zoneId === 'server' || component.zoneId === 'baggage') {
         sceneCtrlRef.current?.teleportToZone(component.zoneId);
@@ -312,6 +405,26 @@ export default function App() {
   const hoverIsLogged = hoverComponent
     ? progress.loggedComponentIds.includes(hoverComponent.id)
     : false;
+  const hoverCameraPov = hoverTelemetry?.cameraPovId
+    ? MILESTONE_CAMERAS.find((c) => c.id === hoverTelemetry.cameraPovId) ?? null
+    : null;
+  const activeCameraPov = activeCameraPovId
+    ? MILESTONE_CAMERAS.find((c) => c.id === activeCameraPovId) ?? null
+    : null;
+
+  const handleCycleActiveCameraPov = useCallback(
+    (delta: number) => {
+      const curIdx = activeCameraPovId
+        ? MILESTONE_CAMERAS.findIndex((c) => c.id === activeCameraPovId)
+        : 0;
+      const nextIdx = (curIdx + delta + MILESTONE_CAMERAS.length) % MILESTONE_CAMERAS.length;
+      const nextCam = MILESTONE_CAMERAS[nextIdx];
+      setViewMode('3d');
+      setInspectedTarget(null);
+      sceneCtrlRef.current?.jumpToCameraPov(nextCam.id);
+    },
+    [activeCameraPovId]
+  );
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#323232] text-[#F5F3EE] select-none font-seasons">
@@ -366,7 +479,7 @@ export default function App() {
       {viewMode === '3d' && !webglFallback && (
         <>
           {/* Contextual Zone Toast (Top-Center below Header) */}
-          {zoneToast && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && (
+          {zoneToast && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
             <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 max-w-[92vw] pointer-events-none">
               <div className="bg-[#323232]/96 text-[#F5F3EE] text-xs sm:text-sm font-medium px-4 py-2 rounded-lg border border-[#FFDB00]/45 shadow-lg text-center">
                 <span key={zoneToast} className="marker-highlight-multiline">
@@ -377,7 +490,7 @@ export default function App() {
           )}
 
           {/* Contextual Server Room Quick-Launch Button for 42U Digital Twin */}
-          {currentZoneId === 'server' && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && (
+          {currentZoneId === 'server' && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
             <div className="fixed top-20 right-4 z-20">
               <button
                 type="button"
@@ -435,7 +548,7 @@ export default function App() {
           )}
 
           {/* Hover Technical Telemetry Tooltip */}
-          {hoverTelemetry && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !introPlaying && (
+          {hoverTelemetry && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && !introPlaying && (
             <div
               className="fixed z-30 pointer-events-none bg-[#323232]/96 border border-[#FFDB00]/45 rounded-xl shadow-2xl px-3.5 py-2.5 w-64 text-[#F5F3EE]"
               style={{
@@ -443,7 +556,167 @@ export default function App() {
                 top: Math.min(hoverTelemetry.screenY + 16, window.innerHeight - 140),
               }}
             >
-              {hoverTelemetry.lightSwitchCircuitId ? (
+              {hoverCameraPov ? (
+                <>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono-tech font-semibold text-[#FFDB00]">
+                      {hoverCameraPov.code} · {hoverCameraPov.resolution}
+                    </span>
+                    <span className="font-mono-tech font-bold text-emerald-400 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
+                      ACTIVE · LIVE
+                    </span>
+                  </div>
+                  <div className="font-charm text-base font-bold text-white mt-0.5 leading-snug">
+                    <span key={`cam-${hoverCameraPov.id}`} className="marker-highlight-multiline">
+                      {lang === 'id' ? hoverCameraPov.name_id : hoverCameraPov.name_en}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#D6D3CB] mt-0.5">
+                    {lang === 'id' ? hoverCameraPov.zoneLabel : hoverCameraPov.zoneLabelEn} · {hoverCameraPov.fps} FPS
+                  </div>
+                  <div className="text-xs text-[#FFDB00] font-semibold mt-1.5 flex items-center gap-1">
+                    <MousePointerClick className="w-3.5 h-3.5 text-[#FFDB00]" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Klik kamera untuk lompat ke POV 3D'
+                        : 'Click camera to jump to 3D POV'}
+                    </span>
+                  </div>
+                </>
+              ) : hoverTelemetry.gamingChairId ? (
+                <>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono-tech font-semibold text-[#FFDB00]">
+                      {hoverTelemetry.gamingChairId === 'center'
+                        ? lang === 'id' ? 'Kursi Gaming · Tengah' : 'Gaming Chair · Center'
+                        : hoverTelemetry.gamingChairId === 'left'
+                          ? lang === 'id' ? 'Kursi Gaming · Kiri' : 'Gaming Chair · Left'
+                          : lang === 'id' ? 'Kursi Gaming · Kanan' : 'Gaming Chair · Right'}
+                    </span>
+                    <span className="font-mono-tech font-bold text-emerald-400">
+                      POV DUDUK
+                    </span>
+                  </div>
+                  <div className="font-charm text-base font-bold text-white mt-0.5">
+                    <span key={`chair-${hoverTelemetry.gamingChairId}`} className="marker-highlight-multiline">
+                      {lang === 'id' ? 'Duduk di Kursi Operator' : 'Sit in Operator Chair'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#D6D3CB] mt-0.5">
+                    {hoverTelemetry.gamingChairId === 'center'
+                      ? lang === 'id'
+                        ? 'Menghadap TUF Gaming A15 Host & Videotron'
+                        : 'Facing TUF Gaming A15 Host & Videotron'
+                      : hoverTelemetry.gamingChairId === 'left'
+                        ? lang === 'id'
+                          ? 'Menghadap TUF Gaming A15 Unit 1 (Telemetri)'
+                          : 'Facing TUF Gaming A15 Unit 1 (Telemetry)'
+                        : lang === 'id'
+                          ? 'Menghadap TUF Gaming A15 Unit 2 (Diagnostik)'
+                          : 'Facing TUF Gaming A15 Unit 2 (Diagnostics)'}
+                  </div>
+                  <div className="text-xs text-[#FFDB00] font-semibold mt-1.5 flex items-center gap-1">
+                    <MousePointerClick className="w-3.5 h-3.5 text-[#FFDB00]" />
+                    <span>
+                      {lang === 'id'
+                        ? 'Klik kursi untuk POV duduk'
+                        : 'Click chair for seated POV'}
+                    </span>
+                  </div>
+                </>
+              ) : hoverTelemetry.isWindowsVideotron ? (
+                <>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono-tech font-semibold text-[#FFDB00]">
+                      {hoverTelemetry.consoleTarget === 'left-laptop'
+                        ? 'TUF Gaming A15 · Unit 1'
+                        : hoverTelemetry.consoleTarget === 'right-laptop'
+                          ? 'TUF Gaming A15 · Unit 2'
+                          : hoverTelemetry.consoleTarget === 'console'
+                            ? lang === 'id' ? 'Workstation Mezanin U' : 'Mezzanine Workstation'
+                            : hoverTelemetry.consoleTarget === 'main-laptop'
+                              ? 'TUF Gaming A15 · Host'
+                              : 'Windows Display Videotron'}
+                    </span>
+                    <span
+                      className={`font-mono-tech font-bold ${
+                        hoverTelemetry.consoleTarget === 'videotron' && !windowsState.hdmiConnected
+                          ? 'text-rose-400'
+                          : 'text-emerald-400'
+                      }`}
+                    >
+                      {hoverTelemetry.consoleTarget === 'left-laptop'
+                        ? 'TELEMETRI'
+                        : hoverTelemetry.consoleTarget === 'right-laptop'
+                          ? 'DIAGNOSTIK'
+                          : windowsState.hdmiConnected
+                            ? 'HDMI-1'
+                            : 'NO SIGNAL'}
+                    </span>
+                  </div>
+                  <div className="font-charm text-base font-bold text-white mt-0.5">
+                    <span key={`windows-vt-${hoverTelemetry.consoleTarget ?? 'vt'}`} className="marker-highlight-multiline">
+                      {hoverTelemetry.consoleTarget === 'left-laptop'
+                        ? lang === 'id' ? 'Monitoring Status Lantai 1' : 'Floor 1 Telemetry Monitor'
+                        : hoverTelemetry.consoleTarget === 'right-laptop'
+                          ? lang === 'id' ? 'Diagnostik Jaringan & Node' : 'Network & Node Diagnostics'
+                          : hoverTelemetry.consoleTarget === 'console'
+                            ? lang === 'id' ? 'Meja Konsol & Kursi Gaming' : 'Command Console & Chairs'
+                            : lang === 'id' ? 'TUF Gaming A15 ⇄ Videotron' : 'TUF Gaming A15 ⇄ Videotron'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#D6D3CB] mt-0.5">
+                    {hoverTelemetry.consoleTarget === 'left-laptop'
+                      ? 'Lapisan 3D · Saklar Ruangan · PAS 100V Line'
+                      : hoverTelemetry.consoleTarget === 'right-laptop'
+                        ? 'Fiber 10G · Milestone Ping · Detail Bandara'
+                        : 'Windows 11 · Chrome · Milestone POV · Peta Indonesia'}
+                  </div>
+                  <div className="text-xs text-[#FFDB00] font-semibold mt-1.5 flex items-center gap-1">
+                    <MousePointerClick className="w-3.5 h-3.5 text-[#FFDB00] shrink-0" />
+                    <span>
+                      {hoverTelemetry.uvActionLabel
+                        ? hoverTelemetry.uvActionLabel
+                        : hoverTelemetry.consoleTarget === 'videotron' && !videotronFocusMode
+                          ? lang === 'id'
+                            ? 'Klik untuk Fokus Layar Videotron'
+                            : 'Click to Focus Videotron Screen'
+                          : lang === 'id'
+                            ? 'Klik untuk kontrol Windows & Videotron'
+                            : 'Click to control Windows & Videotron'}
+                    </span>
+                  </div>
+                </>
+              ) : hoverTelemetry.elevatorFloorTarget ? (
+                <>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono-tech font-semibold text-[#FFDB00]">
+                      {lang === 'id' ? 'Lift Kaca Panoramik' : 'Panoramic Glass Lift'}
+                    </span>
+                    <span className="font-mono-tech font-bold text-[#FFDB00]">
+                      {hoverTelemetry.elevatorFloorTarget === 'L2' ? 'L1 ▲ L2' : 'L2 ▼ L1'}
+                    </span>
+                  </div>
+                  <div className="font-charm text-base font-bold text-white mt-0.5">
+                    <span key={hoverTelemetry.elevatorFloorTarget} className="marker-highlight-multiline">
+                      {lang === 'id' ? 'Akses Lantai 2 (Mezanin U)' : 'Floor 2 Access (U-Mezzanine)'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-[#D6D3CB] mt-1 flex items-center gap-1">
+                    <MousePointerClick className="w-3.5 h-3.5 text-[#FFDB00]" />
+                    <span>
+                      {lang === 'id'
+                        ? hoverTelemetry.elevatorFloorTarget === 'L2'
+                          ? 'Klik untuk naik lift ke Mezanin'
+                          : 'Klik untuk turun lift ke Lantai 1'
+                        : hoverTelemetry.elevatorFloorTarget === 'L2'
+                          ? 'Click to ride lift up to Mezzanine'
+                          : 'Click to ride lift down to Floor 1'}
+                    </span>
+                  </div>
+                </>
+              ) : hoverTelemetry.lightSwitchCircuitId ? (
                 (() => {
                   const meta = LIGHT_CIRCUIT_META.find((m) => m.id === hoverTelemetry.lightSwitchCircuitId);
                   const isOn = lightCircuits[hoverTelemetry.lightSwitchCircuitId];
@@ -560,21 +833,402 @@ export default function App() {
             </div>
           )}
 
-          {/* Unified Collapsible Bottom Control Dock (Subsystem Filter + Walk Controls Hint) */}
-          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && (
-            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(860px,92vw)]">
-              <button
-                type="button"
-                onClick={() => setDockExpanded((v) => !v)}
-                className="mb-1.5 px-3 py-1 rounded-md bg-[#323232]/95 hover:bg-[#3D3D3D] border border-[#4A4A4A] text-xs font-semibold text-[#F5F3EE] shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                {dockExpanded ? <ChevronDown className="w-3.5 h-3.5 text-[#FFDB00]" /> : <ChevronUp className="w-3.5 h-3.5 text-[#FFDB00]" />}
-                <span>
-                  {dockExpanded
-                    ? lang === 'id' ? 'Sembunyikan Kontrol (H)' : 'Hide Controls (H)'
-                    : lang === 'id' ? 'Tampilkan Filter Subsistem (H)' : 'Show Subsystem Filter (H)'}
-                </span>
-              </button>
+          {/* Unified Collapsible Bottom Control Dock (Floor Switcher + Unified 8-Camera POV + Subsystem Filter) */}
+          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(900px,94vw)]">
+              {/* Active 3D Camera POV HUD Bar */}
+              {activeCameraPov && (
+                <div className="mb-2 bg-[#1c212b]/96 border border-[#FFDB00]/65 rounded-xl shadow-2xl px-3 py-2 flex flex-wrap items-center justify-center gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-mono-tech font-bold text-emerald-400">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
+                    <span>LIVE POV</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleCycleActiveCameraPov(-1)}
+                      className="p-1 rounded bg-[#2c3340] hover:bg-[#3b4454] text-white cursor-pointer"
+                      title={lang === 'id' ? 'Kamera Sebelumnya' : 'Previous Camera'}
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono-tech font-bold text-[#FFDB00] px-1.5">
+                      {activeCameraPov.code} · {lang === 'id' ? activeCameraPov.name_id : activeCameraPov.name_en}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCycleActiveCameraPov(1)}
+                      className="p-1 rounded bg-[#2c3340] hover:bg-[#3b4454] text-white cursor-pointer"
+                      title={lang === 'id' ? 'Kamera Berikutnya' : 'Next Camera'}
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Optical PTZ Zoom Presets */}
+                  <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
+                    <span className="font-mono-tech text-[11px] text-slate-300 mr-0.5">PTZ:</span>
+                    {[1.0, 1.5, 2.0].map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => {
+                          setCameraPovZoom(z);
+                          sceneCtrlRef.current?.setCameraPovZoom(z);
+                        }}
+                        className={`px-1.5 py-0.5 rounded font-mono-tech text-[11px] font-semibold cursor-pointer transition-colors ${
+                          Math.abs(cameraPovZoom - z) < 0.05
+                            ? 'bg-sky-400 text-slate-950 font-bold'
+                            : 'bg-[#2c3340] text-slate-200 hover:bg-[#3b4454]'
+                        }`}
+                      >
+                        {z.toFixed(1)}x
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWindowsState((prev) => ({
+                        ...prev,
+                        activeApp: 'milestone',
+                        layoutPreset: 'focus-milestone',
+                        milestoneSoloCamId: activeCameraPov.id,
+                        windows: {
+                          ...prev.windows,
+                          milestone: { ...prev.windows.milestone, open: true, minimized: false, x: 2, y: 3, w: 96, h: 90, zIndex: 12 },
+                          chrome: { ...prev.windows.chrome, minimized: true, zIndex: 5 },
+                          map: { ...prev.windows.map, minimized: true, zIndex: 5 },
+                        },
+                      }));
+                      sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+                      setWindowsModalOpen(true);
+                    }}
+                    className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-300 font-semibold cursor-pointer transition-colors"
+                  >
+                    {lang === 'id' ? 'Sinkron Milestone' : 'Sync Milestone'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => sceneCtrlRef.current?.exitCameraPov()}
+                    className="px-2 py-1 rounded bg-[#FFDB00] hover:bg-[#E6C500] text-[#1f242d] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Mode Bebas (ESC)' : 'Free Walk (ESC)'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Active 3D Videotron Direct-Focus HUD Bar */}
+              {videotronFocusMode && !activeCameraPov && (
+                <div className="mb-2 bg-[#1c212b]/96 border border-sky-400/65 rounded-xl shadow-2xl px-3 py-2 flex flex-wrap items-center justify-center gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-mono-tech font-bold text-sky-300">
+                    <Monitor className="w-3.5 h-3.5 text-sky-300" />
+                    <span>{lang === 'id' ? 'FOKUS VIDEOTRON 3D' : '3D VIDEOTRON FOCUS'}</span>
+                  </div>
+
+                  <div className="flex items-center gap-1 border-l border-slate-700 pl-2">
+                    {(
+                      [
+                        { id: 'overview', label: '3-Grid' },
+                        { id: 'focus-chrome', label: 'Chrome' },
+                        { id: 'focus-milestone', label: 'Milestone' },
+                        { id: 'focus-map', label: lang === 'id' ? 'Peta' : 'Map' },
+                        { id: 'pip', label: 'PiP' },
+                      ] as const
+                    ).map((preset) => {
+                      const active = windowsState.layoutPreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setWindowsState((prev) => ({
+                              ...prev,
+                              layoutPreset: preset.id,
+                              activeApp:
+                                preset.id === 'focus-chrome'
+                                  ? 'chrome'
+                                  : preset.id === 'focus-milestone'
+                                    ? 'milestone'
+                                    : preset.id === 'focus-map'
+                                      ? 'map'
+                                      : prev.activeApp,
+                              windows: createLayoutWindows(preset.id),
+                            }))
+                          }
+                          className={`px-2 py-0.5 rounded font-semibold cursor-pointer transition-colors flex items-center gap-1 ${
+                            active
+                              ? 'bg-[#FFDB00] text-[#1f242d] font-bold'
+                              : 'bg-[#2c3340] text-slate-200 hover:bg-[#3b4454]'
+                          }`}
+                        >
+                          {preset.id === 'pip' && <PictureInPicture2 className="w-3 h-3" />}
+                          <span>{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWindowsState((prev) => ({
+                        ...prev,
+                        hdmiConnected: !prev.hdmiConnected,
+                      }))
+                    }
+                    className={`px-2 py-1 rounded border font-mono-tech font-semibold cursor-pointer transition-colors flex items-center gap-1 ${
+                      windowsState.hdmiConnected
+                        ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/50 text-emerald-300'
+                        : 'bg-rose-500/25 hover:bg-rose-500/40 border-rose-400/60 text-rose-200'
+                    }`}
+                  >
+                    <Cable className="w-3.5 h-3.5" />
+                    <span>
+                      {windowsState.hdmiConnected
+                        ? 'HDMI-1 ON'
+                        : 'HDMI-1 OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWindowsConsoleSource('videotron');
+                      sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+                      setWindowsModalOpen(true);
+                    }}
+                    className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 font-semibold cursor-pointer transition-colors flex items-center gap-1"
+                  >
+                    <Laptop className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Desktop Penuh' : 'Full Desktop'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => sceneCtrlRef.current?.exitVideotronFocus()}
+                    className="px-2 py-1 rounded bg-[#FFDB00] hover:bg-[#E6C500] text-[#1f242d] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{lang === 'id' ? 'Keluar Fokus (ESC)' : 'Exit Focus (ESC)'}</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Quick 8-Camera Unified POV Selector Popover */}
+              {cameraPovDrawerOpen && (
+                <div className="mb-2 bg-[#232730]/98 border border-[#FFDB00]/45 rounded-xl shadow-2xl p-2.5 w-full max-w-[760px]">
+                  <div className="flex items-center justify-between mb-2 px-1">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#FFDB00]">
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'id'
+                          ? '8/8 Kamera Aktif (LIVE) — Pilih POV 3D Instan'
+                          : '8/8 Cameras Active (LIVE) — Instant 3D POV'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCameraPovDrawerOpen(false)}
+                      className="p-1 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {MILESTONE_CAMERAS.map((cam) => {
+                      const isActive = activeCameraPovId === cam.id;
+                      const zoneTag =
+                        cam.locationType === 'OUTDOOR'
+                          ? lang === 'id' ? 'LUAR' : 'EXT'
+                          : cam.locationType === 'INDOOR_L1'
+                            ? 'L1'
+                            : 'L2';
+                      return (
+                        <button
+                          key={cam.id}
+                          type="button"
+                          onClick={() => {
+                            setViewMode('3d');
+                            setInspectedTarget(null);
+                            setCameraPovDrawerOpen(false);
+                            sceneCtrlRef.current?.jumpToCameraPov(cam.id);
+                          }}
+                          className={`p-2 rounded-lg text-left border cursor-pointer transition-colors ${
+                            isActive
+                              ? 'bg-[#FFDB00] text-[#1f242d] border-[#FFDB00]'
+                              : 'bg-[#171a21] hover:bg-[#2c3240] text-slate-100 border-slate-700/80'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[10px] font-mono-tech font-bold">
+                            <span className={isActive ? 'text-[#1f242d]' : 'text-[#FFDB00]'}>
+                              {cam.code} · {zoneTag}
+                            </span>
+                            <span className={`flex items-center gap-1 ${isActive ? 'text-emerald-900' : 'text-emerald-400'}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full inline-block ${isActive ? 'bg-emerald-900' : 'bg-emerald-400'}`} />
+                              LIVE
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-semibold mt-0.5 truncate">
+                            {lang === 'id' ? cam.name_id : cam.name_en}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5">
+                <div
+                  className="inline-flex items-center p-0.5 rounded-md bg-[#323232]/95 border border-[#4A4A4A] shadow-md"
+                  role="group"
+                  aria-label={lang === 'id' ? 'Pilih Lantai' : 'Select Floor'}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSelectFloor('L1')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer transition-colors ${
+                      activeFloor === 'L1'
+                        ? 'bg-[#FFDB00] text-[#242424] font-bold'
+                        : 'text-[#E6E3DC] hover:bg-[#3D3D3D]'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Lantai 1' : 'Floor 1'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectFloor('L2')}
+                    className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer transition-colors ${
+                      activeFloor === 'L2'
+                        ? 'bg-[#FFDB00] text-[#242424] font-bold'
+                        : 'text-[#E6E3DC] hover:bg-[#3D3D3D]'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Lantai 2 · Mezanin' : 'Floor 2 · Mezzanine'}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('3d');
+                    setInspectedTarget(null);
+                    sceneCtrlRef.current?.rideElevator();
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-[#323232]/95 hover:bg-[#3D3D3D] border border-[#FFDB00]/45 text-xs font-semibold text-[#FFDB00] shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" />
+                  <span>
+                    {activeFloor === 'L1'
+                      ? lang === 'id' ? 'Naik Lift ke L2' : 'Ride Lift to L2'
+                      : lang === 'id' ? 'Turun Lift ke L1' : 'Ride Lift to L1'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCameraPovDrawerOpen((v) => !v)}
+                  className={`px-2.5 py-1 rounded-md border text-xs font-semibold shadow-md flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    cameraPovDrawerOpen || activeCameraPovId
+                      ? 'bg-emerald-500 text-[#0f172a] border-emerald-400 font-bold'
+                      : 'bg-[#323232]/95 hover:bg-[#3D3D3D] border-emerald-400/50 text-emerald-300'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'id' ? 'POV Kamera (8 LIVE)' : 'Camera POV (8 LIVE)'}
+                  </span>
+                </button>
+
+                {activeFloor === 'L2' && (
+                  <>
+                    {seatedChairId && (
+                      <button
+                        type="button"
+                        onClick={() => sceneCtrlRef.current?.standUpFromChair()}
+                        className="px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 text-[#0f172a] text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                      >
+                        <span>
+                          {lang === 'id'
+                            ? `Berdiri dari Kursi ${seatedChairId === 'center' ? 'Tengah' : seatedChairId === 'left' ? 'Kiri' : 'Kanan'} (Esc)`
+                            : `Stand Up · ${seatedChairId === 'center' ? 'Center' : seatedChairId === 'left' ? 'Left' : 'Right'} Chair (Esc)`}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMode('3d');
+                        setInspectedTarget(null);
+                        sceneCtrlRef.current?.focusMezzanineConsole(true);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-[#323232]/95 hover:bg-[#3D3D3D] border border-sky-400/50 text-xs font-semibold text-sky-300 shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'id' ? 'Fokus Konsol Mezanin' : 'Focus Mezzanine Console'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewMode('3d');
+                        setInspectedTarget(null);
+                        if (videotronFocusMode) {
+                          sceneCtrlRef.current?.exitVideotronFocus();
+                        } else {
+                          sceneCtrlRef.current?.focusVideotronScreen();
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md border text-xs font-semibold shadow-md flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        videotronFocusMode
+                          ? 'bg-sky-400 text-[#0f172a] border-sky-300 font-bold'
+                          : 'bg-[#323232]/95 hover:bg-[#3D3D3D] border-sky-400/50 text-sky-200'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      <span>
+                        {videotronFocusMode
+                          ? lang === 'id' ? 'Keluar Fokus Layar' : 'Exit Screen Focus'
+                          : lang === 'id' ? 'Fokus Layar Videotron' : 'Focus Videotron Screen'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoverTelemetry(null);
+                        setWindowsConsoleSource('main-laptop');
+                        sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+                        setWindowsModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Laptop className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'id' ? 'Kontrol Laptop & Videotron' : 'Laptop & Videotron'}
+                      </span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setDockExpanded((v) => !v)}
+                  className="px-3 py-1 rounded-md bg-[#323232]/95 hover:bg-[#3D3D3D] border border-[#4A4A4A] text-xs font-semibold text-[#F5F3EE] shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {dockExpanded ? <ChevronDown className="w-3.5 h-3.5 text-[#FFDB00]" /> : <ChevronUp className="w-3.5 h-3.5 text-[#FFDB00]" />}
+                  <span>
+                    {dockExpanded
+                      ? lang === 'id' ? 'Sembunyikan Kontrol (H)' : 'Hide Controls (H)'
+                      : lang === 'id' ? 'Tampilkan Filter Subsistem (H)' : 'Show Subsystem Filter (H)'}
+                  </span>
+                </button>
+              </div>
 
               {dockExpanded && (
                 <div className="bg-[#323232]/96 border border-[#4A4A4A] rounded-xl shadow-2xl px-3.5 py-2.5 flex flex-col gap-2 w-full">
@@ -616,9 +1270,25 @@ export default function App() {
 
                   {/* First-Person Navigation Hint */}
                   <div className="text-xs text-[#C4C1B9] text-center border-t border-[#454545] pt-1.5 truncate">
-                    {lang === 'id'
-                      ? 'Geser untuk menoleh · W A S D atau scroll untuk jalan · Klik lantai untuk pindah · Klik peralatan untuk bedah 3D'
-                      : 'Drag to look around · W A S D or scroll to walk · Click floor to move · Click equipment for 3D dissection'}
+                    {activeCameraPov
+                      ? lang === 'id'
+                        ? 'POV Kamera CCTV Aktif · Scroll untuk zoom optik · Tekan ESC atau W A S D untuk kembali ke mode bebas'
+                        : 'Live Camera POV Active · Scroll for optical zoom · Press ESC or W A S D to return to free mode'
+                      : videotronFocusMode
+                        ? lang === 'id'
+                          ? 'Mode Fokus Videotron · Klik langsung tombol/pin/tab pada layar 3D · Scroll zoom · ESC / W A S D untuk keluar'
+                          : 'Videotron Focus Mode · Click buttons/pins/tabs directly on 3D screen · Scroll zoom · ESC / W A S D to exit'
+                        : seatedChairId
+                          ? lang === 'id'
+                            ? 'POV Duduk · Geser mouse untuk menoleh · Klik laptop untuk kontrol Windows · Tekan W A S D / Esc untuk berdiri'
+                            : 'Seated POV · Drag to look around · Click laptop to control Windows · Press W A S D / Esc to stand up'
+                          : activeFloor === 'L2'
+                            ? lang === 'id'
+                              ? 'Lantai 2 (Mezanin U) · W A S D untuk jalan · Klik Kursi untuk duduk · Klik Kamera/Laptop/Videotron untuk kontrol'
+                              : 'Floor 2 (U-Mezzanine) · W A S D to walk · Click Chair to sit · Click Camera/Laptop/Videotron to control'
+                            : lang === 'id'
+                              ? 'Geser untuk menoleh · W A S D atau scroll untuk jalan · Klik Kamera CCTV untuk POV · Tekan 1/2 ganti lantai'
+                              : 'Drag to look around · W A S D or scroll to walk · Click CCTV Camera for POV · Press 1/2 to switch floor'}
                   </div>
                 </div>
               )}
@@ -626,7 +1296,7 @@ export default function App() {
           )}
 
           {/* Bottom-Left Collapsible PAS Zone Audio Matrix Controller */}
-          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && (
+          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
             <PasControllerPanel
               lang={lang}
               currentZoneId={currentZoneId}
@@ -690,6 +1360,31 @@ export default function App() {
           onAssessmentComplete={handleAssessmentComplete}
           onResetProgress={handleResetProgress}
           onClose={() => setTocModalOpen(false)}
+        />
+      )}
+
+      {/* ==================== LAPTOP MEZANIN & BACK-WALL VIDEOTRON CONSOLE ==================== */}
+      {windowsModalOpen && (
+        <WindowsVideotronModal
+          lang={lang}
+          state={windowsState}
+          onChangeState={setWindowsState}
+          timeOfDay={timeOfDay}
+          activeLayerFilter={activeLayerFilter}
+          pasActive={pasActive}
+          switchesOnCount={switchesOnCount}
+          consoleSource={windowsConsoleSource}
+          active3DCamId={activeCameraPovId}
+          onJumpToCameraPov={(camId) => {
+            setWindowsModalOpen(false);
+            setCameraPovDrawerOpen(false);
+            sceneCtrlRef.current?.setVideotronLinkHighlight(false);
+            sceneCtrlRef.current?.jumpToCameraPov(camId);
+          }}
+          onClose={() => {
+            setWindowsModalOpen(false);
+            sceneCtrlRef.current?.setVideotronLinkHighlight(false);
+          }}
         />
       )}
     </div>

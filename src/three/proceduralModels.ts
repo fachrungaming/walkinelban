@@ -3219,11 +3219,17 @@ export function createSonyFixedBulletCamera(
   const matStainless = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.22, metalness: 0.9 });
   const matLensGlass = new THREE.MeshPhysicalMaterial({
     color: 0x164e63,
-    emissive: 0x0e7490,
-    emissiveIntensity: 0.25,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.45,
     roughness: 0.05,
     metalness: 0.45,
     clearcoat: 1.0,
+  });
+  const matLiveLed = new THREE.MeshStandardMaterial({
+    color: 0x34d399,
+    emissive: 0x10b981,
+    emissiveIntensity: 2.0,
+    roughness: 0.15,
   });
 
   const sonyRightTex = sharedTextures?.right ?? createSonyIpelaSideTexture(maxAnisotropy, 'right');
@@ -3309,6 +3315,12 @@ export function createSonyFixedBulletCamera(
   const fixedLensGlass = new THREE.Mesh(new THREE.CircleGeometry(0.028, 20), matLensGlass);
   fixedLensGlass.position.set(0, 0, 0.447);
 
+  // Active LIVE Status Beacon LEDs (visible below & beside front lens shroud)
+  const liveLedFront = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 8), matLiveLed);
+  liveLedFront.position.set(0.044, -0.042, 0.444);
+  const liveLedBottom = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.008, 0.022), matLiveLed);
+  liveLedBottom.position.set(0, -0.077, 0.34);
+
   group.add(
     mountFlange,
     neckRear,
@@ -3322,7 +3334,9 @@ export function createSonyFixedBulletCamera(
     thumbScrew,
     frontFaceDisk,
     squareLensFrame,
-    fixedLensGlass
+    fixedLensGlass,
+    liveLedFront,
+    liveLedBottom
   );
   return group;
 }
@@ -3352,11 +3366,17 @@ export function createHikvisionFisheyeCamera(
   });
   const matFisheyeLens = new THREE.MeshPhysicalMaterial({
     color: 0x134e4a,
-    emissive: 0x0e7490,
-    emissiveIntensity: 0.22,
+    emissive: 0x06b6d4,
+    emissiveIntensity: 0.42,
     roughness: 0.05,
     metalness: 0.5,
     clearcoat: 1.0,
+  });
+  const matLiveBeacon = new THREE.MeshStandardMaterial({
+    color: 0x34d399,
+    emissive: 0x10b981,
+    emissiveIntensity: 2.0,
+    roughness: 0.15,
   });
 
   const bandTex = sharedBandTex ?? createHikvisionFisheyeBandTexture(maxAnisotropy);
@@ -3411,7 +3431,13 @@ export function createHikvisionFisheyeCamera(
   );
   clearDome.position.y = -0.114;
 
-  group.add(topCap, housingWall, lowerBevel, innerBacking, gimbal, clearDome);
+  // Active LIVE telemetry LED ring accents around housing collar
+  const liveLedA = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.012), matLiveBeacon);
+  liveLedA.position.set(0, -0.095, 0.136);
+  const liveLedB = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.012, 0.012), matLiveBeacon);
+  liveLedB.position.set(0, -0.095, -0.136);
+
+  group.add(topCap, housingWall, lowerBevel, innerBacking, gimbal, clearDome, liveLedA, liveLedB);
   return group;
 }
 

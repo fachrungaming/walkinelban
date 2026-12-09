@@ -163,6 +163,8 @@ export interface AssessmentAttempt {
   completedAt: string;
 }
 
+export type MezzanineChairId = 'center' | 'left' | 'right';
+
 export interface HoverTelemetryData {
   systemId: SystemId;
   componentId?: string;
@@ -170,6 +172,13 @@ export interface HoverTelemetryData {
   isTocConsole?: boolean;
   isServerRackTwin?: boolean;
   lightSwitchCircuitId?: LightCircuitId;
+  mezzanineTarget?: string;
+  elevatorFloorTarget?: 'L1' | 'L2';
+  isWindowsVideotron?: boolean;
+  consoleTarget?: 'main-laptop' | 'left-laptop' | 'right-laptop' | 'videotron' | 'console';
+  uvActionLabel?: string;
+  gamingChairId?: MezzanineChairId;
+  cameraPovId?: string;
   screenX: number;
   screenY: number;
 }
