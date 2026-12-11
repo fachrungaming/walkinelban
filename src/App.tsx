@@ -22,6 +22,7 @@ import { PasControllerPanel } from './components/PasControllerPanel';
 import { ServerRackDigitalTwinModal } from './components/ServerRackDigitalTwinModal';
 import { TOCEvaluationModal } from './components/TOCEvaluationModal';
 import { LIGHT_CIRCUIT_META, TopHeader } from './components/TopHeader';
+import { VoiceCommandBar } from './components/VoiceCommandBar';
 import { WindowsVideotronModal } from './components/WindowsVideotronModal';
 import {
   COMPONENT_MAP,
@@ -57,6 +58,8 @@ import {
   playSwitchClick,
   stopPasBroadcast,
 } from './utils/audioSynth';
+import { useVoiceCommands } from './hooks/useVoiceCommands';
+import { ParsedVoiceIntent, VoiceIntentId } from './utils/voiceCommandEngine';
 
 const STORAGE_KEY = 'walkin_elban_progress_v1';
 
@@ -123,6 +126,9 @@ export default function App() {
   const [cameraPovDrawerOpen, setCameraPovDrawerOpen] = useState(false);
   const [cameraPovZoom, setCameraPovZoom] = useState<number>(1.0);
   const [pasActive, setPasActive] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStageLabel, setTourStageLabel] = useState<{ id: string; en: string } | null>(null);
+  const [pasExternalExpandSignal, setPasExternalExpandSignal] = useState(0);
 
   const switchesOnCount = Object.values(lightCircuits).filter(Boolean).length;
 
@@ -177,6 +183,10 @@ export default function App() {
         },
         onIntroZoneChange: (zoneId) => {
           setIntroTourZoneId(zoneId);
+        },
+        onTourStateChange: (touring, labelId, labelEn) => {
+          setTourActive(touring);
+          setTourStageLabel(touring && labelId && labelEn ? { id: labelId, en: labelEn } : null);
         },
         onHoverTelemetry: (data) => {
           setHoverTelemetry(data);
@@ -294,7 +304,166 @@ export default function App() {
     sceneCtrlRef.current?.setFloorLevel(floor);
   }, []);
 
-  // Keyboard shortcuts: 'H' toggle bottom dock, 'N' toggle Day/Night Mode, '1'/'2'/'M' switch floor
+  const dispatchVoiceIntent = useCallback(
+    (intentId: VoiceIntentId, _parsed: ParsedVoiceIntent) => {
+      setViewMode('3d');
+      setHoverTelemetry(null);
+
+      switch (intentId) {
+        case 'LIGHT_ON':
+          setTimeOfDay('day');
+          handleSetAllLights(true);
+          break;
+        case 'LIGHT_OFF':
+          setTimeOfDay('night');
+          handleSetAllLights(false);
+          break;
+        case 'FLOOR_2':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          sceneCtrlRef.current?.rideElevator('L2');
+          break;
+        case 'FLOOR_1':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          sceneCtrlRef.current?.rideElevator('L1');
+          break;
+        case 'TOUR_START':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          sceneCtrlRef.current?.startCinematicTour();
+          break;
+        case 'TOUR_STOP':
+          sceneCtrlRef.current?.stopCinematicTour(true);
+          break;
+        case 'GOTO_XRAY':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('scp');
+          sceneCtrlRef.current?.focusEquipmentSystem('sys-xray');
+          showZoneToast('scp');
+          break;
+        case 'GOTO_FIDS':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('concourse');
+          sceneCtrlRef.current?.focusEquipmentSystem('sys-fids-pas');
+          showZoneToast('concourse');
+          break;
+        case 'GOTO_SERVER':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('server');
+          sceneCtrlRef.current?.teleportToZone('server');
+          showZoneToast('server');
+          break;
+        case 'GOTO_PAS':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('concourse');
+          sceneCtrlRef.current?.focusEquipmentSystem('sys-pas');
+          setPasExternalExpandSignal((n) => n + 1);
+          showZoneToast('concourse');
+          break;
+        case 'GOTO_VIDEOTRON':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          sceneCtrlRef.current?.focusVideotronScreen();
+          break;
+        case 'GOTO_CONSOLE':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          sceneCtrlRef.current?.focusMezzanineConsole(true);
+          break;
+        case 'GOTO_BAGGAGE':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('baggage');
+          sceneCtrlRef.current?.teleportToZone('baggage');
+          showZoneToast('baggage');
+          break;
+        case 'GOTO_TOC':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setCurrentZoneId('toc');
+          sceneCtrlRef.current?.teleportToZone('toc');
+          showZoneToast('toc');
+          break;
+        case 'OPEN_WINDOWS_CHROME':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsConsoleSource('main-laptop');
+          setWindowsState((prev) => ({
+            ...prev,
+            activeApp: 'chrome',
+            layoutPreset: 'focus-chrome',
+            windows: createLayoutWindows('focus-chrome'),
+          }));
+          sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+          setWindowsModalOpen(true);
+          break;
+        case 'OPEN_WINDOWS_MAP':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsConsoleSource('main-laptop');
+          setWindowsState((prev) => ({
+            ...prev,
+            activeApp: 'map',
+            layoutPreset: 'focus-map',
+            windows: createLayoutWindows('focus-map'),
+          }));
+          sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+          setWindowsModalOpen(true);
+          break;
+        case 'OPEN_WINDOWS_MILESTONE':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsConsoleSource('main-laptop');
+          setWindowsState((prev) => ({
+            ...prev,
+            activeApp: 'milestone',
+            layoutPreset: 'focus-milestone',
+            windows: createLayoutWindows('focus-milestone'),
+          }));
+          sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+          setWindowsModalOpen(true);
+          break;
+      }
+    },
+    [handleSetAllLights, showZoneToast]
+  );
+
+  const voice = useVoiceCommands({
+    lang,
+    onExecuteIntent: dispatchVoiceIntent,
+  });
+
+  // Keyboard shortcuts: 'H' toggle bottom dock, 'N' toggle Day/Night Mode, 'V' toggle Voice Sensor, '1'/'2'/'M' switch floor
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
@@ -302,6 +471,8 @@ export default function App() {
         setDockExpanded((v) => !v);
       } else if (e.key === 'n' || e.key === 'N') {
         handleToggleTimeOfDay();
+      } else if (e.key === 'v' || e.key === 'V') {
+        voice.toggleListening();
       } else if (e.key === '1') {
         handleSelectFloor('L1');
       } else if (e.key === '2') {
@@ -316,7 +487,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleToggleTimeOfDay, handleSelectFloor]);
+  }, [handleToggleTimeOfDay, handleSelectFloor, voice.toggleListening]);
 
   const handleSelectZone = useCallback(
     (zoneId: ZoneId) => {
@@ -444,7 +615,36 @@ export default function App() {
         lightCircuits={lightCircuits}
         onToggleLightCircuit={handleToggleLightCircuit}
         onSetAllLights={handleSetAllLights}
+        voiceListening={voice.listening}
+        voicePanelOpen={voice.panelOpen}
+        voiceSupported={voice.supported}
+        voiceHasError={voice.status === 'error'}
+        onToggleVoiceMic={voice.toggleListening}
+        onToggleVoicePanel={() => voice.setPanelOpen((v) => !v)}
       />
+
+      {/* Voice Command Sensor & Text Fallback Bar */}
+      {!inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+        <VoiceCommandBar
+          lang={lang}
+          supported={voice.supported}
+          listening={voice.listening}
+          micActive={voice.micActive}
+          micLevel={voice.micLevel}
+          status={voice.status}
+          transcript={voice.transcript}
+          lastResult={voice.lastResult}
+          errorMsg={voice.errorMsg}
+          panelOpen={voice.panelOpen}
+          onToggleListening={voice.toggleListening}
+          onClosePanel={() => {
+            voice.stopListening();
+            voice.setPanelOpen(false);
+            voice.clearFeedback();
+          }}
+          onSubmitTextCommand={voice.submitTextCommand}
+        />
+      )}
 
       {/* Dedicated WebGL 3D Airport Viewport Container */}
       <div
@@ -479,7 +679,15 @@ export default function App() {
       {viewMode === '3d' && !webglFallback && (
         <>
           {/* Contextual Zone Toast (Top-Center below Header) */}
-          {zoneToast && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+          {zoneToast &&
+            !introPlaying &&
+            !inspectedTarget &&
+            !tocModalOpen &&
+            !serverRackModalOpen &&
+            !windowsModalOpen &&
+            !voice.panelOpen &&
+            !voice.listening &&
+            voice.status === 'idle' && (
             <div className="fixed top-20 left-1/2 -translate-x-1/2 z-20 max-w-[92vw] pointer-events-none">
               <div className="bg-[#323232]/96 text-[#F5F3EE] text-xs sm:text-sm font-medium px-4 py-2 rounded-lg border border-[#FFDB00]/45 shadow-lg text-center">
                 <span key={zoneToast} className="marker-highlight-multiline">
@@ -1295,6 +1503,31 @@ export default function App() {
             </div>
           )}
 
+          {/* Active Voice-Triggered Multi-Floor Cinematic Tour Banner */}
+          {tourActive && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+            <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-25 bg-[#1c212b]/96 border border-[#FFDB00]/70 rounded-xl shadow-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-3 text-xs max-w-[92vw]">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
+                <span className="font-mono-tech font-bold text-[#FFDB00]">
+                  {lang === 'id' ? 'TUR KELILING OTOMATIS' : 'CINEMATIC TOUR'}
+                </span>
+              </div>
+              {tourStageLabel && (
+                <span className="text-[#F5F3EE] font-semibold">
+                  {lang === 'id' ? tourStageLabel.id : tourStageLabel.en}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => sceneCtrlRef.current?.stopCinematicTour(true)}
+                className="px-3 py-1 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#1f242d] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Hentikan Tur (ESC)' : 'Stop Tour (ESC)'}</span>
+              </button>
+            </div>
+          )}
+
           {/* Bottom-Left Collapsible PAS Zone Audio Matrix Controller */}
           {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
             <PasControllerPanel
@@ -1303,6 +1536,7 @@ export default function App() {
               onTeleportZone={handleSelectZone}
               onBroadcastStateChange={handlePasBroadcastStateChange}
               onSimulationCompleted={() => handleSimulationCompleted('sys-pas')}
+              externalExpandSignal={pasExternalExpandSignal}
             />
           )}
 

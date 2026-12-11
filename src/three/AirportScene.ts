@@ -57,6 +57,7 @@ import {
   isPointUnderMezzanine,
   LIFT_CENTER_X,
   LIFT_CENTER_Z,
+  LIFT_MAX_X,
   MEZZANINE_EYE_Y,
   MEZZANINE_TOP_Y,
   MEZZANINE_UNDERSIDE_Y,
@@ -76,6 +77,7 @@ export interface AirportSceneCallbacks {
   onVideotronFocusChange?: (focused: boolean) => void;
   onIntroStateChange: (playing: boolean) => void;
   onIntroZoneChange?: (zoneId: ZoneId) => void;
+  onTourStateChange?: (touring: boolean, stageLabel_id?: string, stageLabel_en?: string) => void;
   onHoverTelemetry: (data: HoverTelemetryData | null) => void;
   onSelectSystem: (systemId: SystemId, componentId?: string) => void;
   onOpenTocModal: () => void;
@@ -108,6 +110,7 @@ const NIGHT_FOG_NEAR = 16.0;
 const NIGHT_FOG_FAR = 50.0;
 const CAMERA_FAR_CLIP = 72.0;
 const MAX_INTERACT_DIST = 34.0;
+const LIFT_PORTAL_X = LIFT_MAX_X + 1.45; // -5.71m: clear standing spot directly outside +X Lift doors on L1 & L2
 
 // Pre-allocated vectors for zero-GC animation loop
 const _forward = new THREE.Vector3();
@@ -194,6 +197,27 @@ export class AirportSceneController {
   private introPosCurve: THREE.CatmullRomCurve3;
   private introLookCurve: THREE.CatmullRomCurve3;
 
+  // Voice-triggered Multi-Floor Cinematic Tour starting from the user's current position & following Lift SOP
+  private tourActive = false;
+  private tourPhase: 'floor2_spline' | 'lift_to_l1' | 'floor1_spline' | 'lift_to_l2' = 'floor1_spline';
+  private tourPhaseStartMs = 0;
+  private tourProgress = 0;
+  private tourDuration = 25;
+  private tourReturnToL2AfterL1 = true;
+  private tourStartTimeMs: number | null = null;
+  private tourStartCamPos = new THREE.Vector3();
+  private tourStartYaw = 0;
+  private tourStartPitch = 0;
+  private lastTourStageIdx = -1;
+  private activeTourStages: Array<{
+    label_id: string;
+    label_en: string;
+    floor: FloorLevel;
+    zoneId: ZoneId;
+  }> = [];
+  private tourPosCurve: THREE.CatmullRomCurve3;
+  private tourLookCurve: THREE.CatmullRomCurve3;
+
   // Scene objects & interactivity
   private floorMesh!: THREE.Mesh;
   private floorReticle!: THREE.Mesh;
@@ -254,6 +278,7 @@ export class AirportSceneController {
     startCamPos: THREE.Vector3;
     startYaw: number;
     startPitch: number;
+    onComplete?: () => void;
   } | null = null;
 
   // Zero-GC distance culling & shadow frustum tracking for high FPS
@@ -365,6 +390,16 @@ export class AirportSceneController {
       new THREE.Vector3(14.2, 1.6, 14.2),
       new THREE.Vector3(0, 2.8, 16.8),
       new THREE.Vector3(0, 3.05, 16.8),
+    ]);
+
+    // Initial placeholder curves (rebuilt dynamically from current camera pose whenever tour starts)
+    this.tourPosCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 2.25, 22.0),
+      new THREE.Vector3(LIFT_PORTAL_X, 1.75, LIFT_CENTER_Z),
+    ]);
+    this.tourLookCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 2.5, 12.0),
+      new THREE.Vector3(LIFT_CENTER_X, 1.75, LIFT_CENTER_Z),
     ]);
 
     // Pre-warm shaders on GPU devices
@@ -2469,15 +2504,33 @@ export class AirportSceneController {
     );
   }
 
-  public rideElevator(targetFloor?: FloorLevel): void {
+  public rideElevator(targetFloor?: FloorLevel, onComplete?: () => void): void {
     if (this.introPlaying) {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
     const toFloor: FloorLevel = targetFloor ?? (this.currentFloor === 'L1' ? 'L2' : 'L1');
+    if (this.currentFloor === toFloor && !this.elevatorRide?.active) {
+      if (onComplete) {
+        onComplete();
+      } else if (toFloor === 'L2') {
+        this.startCameraTransition(
+          { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+          { x: 0, y: 5.8, z: -7.5 },
+          0
+        );
+      } else {
+        const zone = ZONE_MAP[this.activeZoneId] ?? ZONE_MAP.lobby;
+        this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, 0);
+      }
+      return;
+    }
+
     const fromFloor: FloorLevel = toFloor === 'L2' ? 'L1' : 'L2';
     this.transitionActive = false;
     this.transitionArcBoost = 0;
@@ -2492,6 +2545,7 @@ export class AirportSceneController {
       startCamPos: this.camera.position.clone(),
       startYaw: this.yaw,
       startPitch: this.pitch,
+      onComplete,
     };
   }
 
@@ -2520,25 +2574,16 @@ export class AirportSceneController {
     }
   }
 
-  public focusVideotronScreen(): void {
-    if (this.introPlaying) {
-      this.introPlaying = false;
-      this.callbacks.onIntroStateChange(false);
-    }
-    this.clearSeatedState();
-    this.clearCameraPovState();
-    this.elevatorRide = null;
-
+  private enterVideotronFocusPose(): void {
     if (!this.videotronFocusMode) {
       this.savedPreVideotronPose = {
         pos: this.camera.position.clone(),
         yaw: this.yaw,
         pitch: this.pitch,
-        floor: this.currentFloor,
+        floor: 'L2',
         fov: this.targetFov,
       };
     }
-
     this.videotronFocusMode = true;
     this.currentFloor = 'L2';
     this.callbacks.onFloorChange?.('L2');
@@ -2547,8 +2592,25 @@ export class AirportSceneController {
     this.startCameraTransition(
       { x: 0, y: 9.85, z: -1.75 },
       { x: 0, y: 9.85, z: -11.2 },
-      0.25
+      0
     );
+  }
+
+  public focusVideotronScreen(): void {
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearTourState();
+    this.clearSeatedState();
+    this.clearCameraPovState();
+
+    if (this.currentFloor !== 'L2') {
+      this.rideElevator('L2', () => this.enterVideotronFocusPose());
+      return;
+    }
+    this.elevatorRide = null;
+    this.enterVideotronFocusPose();
   }
 
   public exitVideotronFocus(): void {
@@ -2591,6 +2653,7 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearVideotronFocusState();
     this.elevatorRide = null;
@@ -2675,6 +2738,18 @@ export class AirportSceneController {
     }
   }
 
+  private enterSeatedChairPose(
+    chairId: MezzanineChairId,
+    seatPos: { x: number; y: number; z: number },
+    lookTarget: { x: number; y: number; z: number }
+  ): void {
+    this.currentFloor = 'L2';
+    this.callbacks.onFloorChange?.('L2');
+    this.seatedChairId = chairId;
+    this.callbacks.onSeatedChairChange?.(chairId);
+    this.startCameraTransition(seatPos, lookTarget, 0);
+  }
+
   public sitInChair(
     chairId: MezzanineChairId,
     seatPos: { x: number; y: number; z: number },
@@ -2684,21 +2759,21 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
+    if (this.currentFloor !== 'L2') {
+      this.rideElevator('L2', () => this.enterSeatedChairPose(chairId, seatPos, lookTarget));
+      return;
+    }
+
     this.elevatorRide = null;
     this.elevatorCabinY = MEZZANINE_TOP_Y;
     this.elevatorDoorL1Open = 0;
     this.elevatorDoorL2Open = 0;
     this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
-
-    const floorChanged = this.currentFloor !== 'L2';
-    this.currentFloor = 'L2';
-    this.callbacks.onFloorChange?.('L2');
-
-    this.seatedChairId = chairId;
-    this.callbacks.onSeatedChairChange?.(chairId);
-    this.startCameraTransition(seatPos, lookTarget, floorChanged ? 1.15 : 0);
+    this.enterSeatedChairPose(chairId, seatPos, lookTarget);
   }
 
   public standUpFromChair(): void {
@@ -2717,9 +2792,23 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
+    if (this.currentFloor !== 'L2') {
+      this.rideElevator('L2', () => {
+        this.mezzanineStructure?.setLinkHighlight(highlightLink);
+        this.startCameraTransition(
+          { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+          { x: 0, y: 5.8, z: -7.5 },
+          0
+        );
+      });
+      return;
+    }
+
     this.elevatorRide = null;
     this.elevatorCabinY = MEZZANINE_TOP_Y;
     this.elevatorDoorL1Open = 0;
@@ -2727,13 +2816,12 @@ export class AirportSceneController {
     this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
     this.mezzanineStructure?.setLinkHighlight(highlightLink);
 
-    const floorChanged = this.currentFloor !== 'L2';
     this.currentFloor = 'L2';
     this.callbacks.onFloorChange?.('L2');
     this.startCameraTransition(
       { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
       { x: 0, y: 5.8, z: -7.5 },
-      floorChanged ? 1.35 : 0
+      0
     );
   }
 
@@ -2742,28 +2830,461 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
+    // SOP: Crossing between Floor 1 and Floor 2 MUST use the Panoramic Glass Lift
+    if (this.currentFloor !== floor) {
+      this.rideElevator(
+        floor,
+        floor === 'L2'
+          ? () =>
+              this.startCameraTransition(
+                { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+                { x: 0, y: 5.8, z: -7.5 },
+                0
+              )
+          : undefined
+      );
+      return;
+    }
+
     this.elevatorRide = null;
     this.elevatorCabinY = floor === 'L2' ? MEZZANINE_TOP_Y : 0;
     this.elevatorDoorL1Open = 0;
     this.elevatorDoorL2Open = 0;
     this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
 
-    const floorChanged = this.currentFloor !== floor;
-    this.currentFloor = floor;
-    this.callbacks.onFloorChange?.(floor);
-
     if (floor === 'L2') {
       this.startCameraTransition(
         { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
         { x: 0, y: 5.8, z: -7.5 },
-        floorChanged ? 1.35 : 0
+        0
       );
     } else {
       const zone = ZONE_MAP[this.activeZoneId] ?? ZONE_MAP.lobby;
-      this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, floorChanged ? 1.15 : 0);
+      this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, 0);
+    }
+  }
+
+  private buildDynamicFloor1Tour(
+    startPos: THREE.Vector3,
+    startLook: THREE.Vector3,
+    includeLiftAtEnd: boolean
+  ): void {
+    const waypoints: Array<{
+      pos: [number, number, number];
+      look: [number, number, number];
+      zoneId: ZoneId;
+      label_id: string;
+      label_en: string;
+    }> = [
+      { pos: [0, 2.25, 22.0], look: [0, 2.5, 12.0], zoneId: 'lobby', label_id: 'Lobby & Gerbang Walk-In ElBan (L1)', label_en: 'Lobby & Walk-In ElBan Gate (L1)' },
+      { pos: [-5.8, 2.25, 11.2], look: [-12.5, 1.45, 5.5], zoneId: 'scp', label_id: 'Area SCP & Mesin X-Ray (L1)', label_en: 'SCP & X-Ray Scanner Area (L1)' },
+      { pos: [-6.2, 2.35, -1.5], look: [-12.8, 1.85, -7.5], zoneId: 'baggage', label_id: 'Baggage Claim & BIDS (L1)', label_en: 'Baggage Claim & BIDS (L1)' },
+      { pos: [0.0, 2.45, -8.8], look: [0.0, 2.1, -17.5], zoneId: 'perimeter', label_id: 'Perimeter PIDS & Pos Radio (L1)', label_en: 'Perimeter PIDS & Radio Bay (L1)' },
+      { pos: [6.8, 2.35, -3.5], look: [14.5, 1.6, -7.5], zoneId: 'server', label_id: 'Ruang Server & Rak 42U (L1)', label_en: 'Server Room & 42U Rack (L1)' },
+      { pos: [3.4, 2.45, 2.2], look: [0.0, 2.2, -3.0], zoneId: 'concourse', label_id: 'Concourse, FIDS & PAS Audio (L1)', label_en: 'Concourse, FIDS & PAS Audio (L1)' },
+      { pos: [6.6, 2.25, 12.6], look: [14.2, 1.55, 14.2], zoneId: 'toc', label_id: 'Ruang Evaluasi TOC (L1)', label_en: 'TOC Evaluation Room (L1)' },
+    ];
+
+    const safeStart = new THREE.Vector3(
+      THREE.MathUtils.clamp(startPos.x, -20.5, 20.5),
+      THREE.MathUtils.clamp(startPos.y, 1.7, 2.6),
+      THREE.MathUtils.clamp(startPos.z, -15.5, 28.5)
+    );
+
+    let nearestIdx = 0;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < waypoints.length; i++) {
+      const dx = safeStart.x - waypoints[i].pos[0];
+      const dz = safeStart.z - waypoints[i].pos[2];
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        nearestIdx = i;
+      }
+    }
+
+    const pts: THREE.Vector3[] = [];
+    const looks: THREE.Vector3[] = [];
+    const stages: Array<{ label_id: string; label_en: string; floor: FloorLevel; zoneId: ZoneId }> = [];
+
+    const pushPt = (
+      p: THREE.Vector3,
+      l: THREE.Vector3,
+      stage: { label_id: string; label_en: string; floor: FloorLevel; zoneId: ZoneId }
+    ) => {
+      if (pts.length > 0 && pts[pts.length - 1].distanceToSquared(p) < 0.35) {
+        return;
+      }
+      pts.push(p);
+      looks.push(l);
+      stages.push(stage);
+    };
+
+    const firstWp = waypoints[nearestIdx];
+    const firstStage = {
+      label_id: firstWp.label_id,
+      label_en: firstWp.label_en,
+      floor: 'L1' as FloorLevel,
+      zoneId: firstWp.zoneId,
+    };
+    pushPt(safeStart, startLook.clone(), firstStage);
+
+    // Avoid crossing central FIDS island (x: -3.6..3.6, z: 10.1..11.1) when entering nearest waypoint
+    if (bestDistSq > 5.0) {
+      const targetX = firstWp.pos[0];
+      const targetZ = firstWp.pos[2];
+      if (
+        (safeStart.z - 10.6) * (targetZ - 10.6) < 0 &&
+        (Math.abs(safeStart.x) < 4.1 || Math.abs(targetX) < 4.1)
+      ) {
+        const sideX = safeStart.x < 0 || targetX < 0 ? -4.8 : 4.8;
+        pushPt(
+          new THREE.Vector3(sideX, 2.25, 10.6),
+          new THREE.Vector3(targetX, 1.8, targetZ),
+          firstStage
+        );
+      }
+      pushPt(
+        new THREE.Vector3(...firstWp.pos),
+        new THREE.Vector3(...firstWp.look),
+        firstStage
+      );
+    }
+
+    for (let step = 1; step < waypoints.length; step++) {
+      const prevIdx = (nearestIdx + step - 1) % waypoints.length;
+      const idx = (nearestIdx + step) % waypoints.length;
+      const wp = waypoints[idx];
+      const stage = {
+        label_id: wp.label_id,
+        label_en: wp.label_en,
+        floor: 'L1' as FloorLevel,
+        zoneId: wp.zoneId,
+      };
+      // When wrapping from TOC (East-Front) to Lobby (Outside Gate), steer cleanly through the Walk-In Gate opening
+      if (prevIdx === 6 && idx === 0) {
+        pushPt(
+          new THREE.Vector3(0.0, 2.25, 17.6),
+          new THREE.Vector3(0.0, 2.6, 12.0),
+          stage
+        );
+      }
+      pushPt(new THREE.Vector3(...wp.pos), new THREE.Vector3(...wp.look), stage);
+    }
+
+    if (includeLiftAtEnd) {
+      const lastIdx = (nearestIdx + waypoints.length - 1) % waypoints.length;
+      const liftStage = {
+        label_id: 'SOP 1: Berjalan Menuju Lift Kaca (L1)',
+        label_en: 'SOP 1: Walking to Glass Lift (L1)',
+        floor: 'L1' as FloorLevel,
+        zoneId: 'lobby' as ZoneId,
+      };
+      const liftLook = new THREE.Vector3(LIFT_CENTER_X, 1.85, LIFT_CENTER_Z);
+
+      if (lastIdx === 6) {
+        pushPt(new THREE.Vector3(0.0, 1.95, 13.04), liftLook.clone(), liftStage);
+      } else if (lastIdx === 0) {
+        pushPt(new THREE.Vector3(-2.5, 2.0, 16.5), liftLook.clone(), liftStage);
+      } else if (lastIdx === 2) {
+        pushPt(new THREE.Vector3(-5.6, 2.0, 6.5), liftLook.clone(), liftStage);
+      } else if (lastIdx === 3) {
+        pushPt(new THREE.Vector3(-4.8, 2.1, 3.0), liftLook.clone(), liftStage);
+        pushPt(new THREE.Vector3(-4.8, 1.85, 13.04), liftLook.clone(), liftStage);
+      } else if (lastIdx === 4) {
+        pushPt(new THREE.Vector3(4.5, 2.1, 6.5), new THREE.Vector3(0.0, 2.0, 12.0), liftStage);
+        pushPt(new THREE.Vector3(0.5, 1.95, 13.04), liftLook.clone(), liftStage);
+      } else if (lastIdx === 5) {
+        pushPt(new THREE.Vector3(4.8, 2.1, 9.0), new THREE.Vector3(0.0, 2.0, 12.5), liftStage);
+        pushPt(new THREE.Vector3(1.5, 1.95, 13.04), liftLook.clone(), liftStage);
+      }
+      pushPt(
+        new THREE.Vector3(LIFT_PORTAL_X, 1.75, LIFT_CENTER_Z),
+        new THREE.Vector3(LIFT_CENTER_X, 1.75, LIFT_CENTER_Z),
+        liftStage
+      );
+    }
+
+    if (pts.length < 2) {
+      pts.push(new THREE.Vector3(0, 2.25, 14.0));
+      looks.push(new THREE.Vector3(0, 2.2, 4.0));
+      stages.push(firstStage);
+    }
+
+    this.tourPosCurve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.35);
+    this.tourLookCurve = new THREE.CatmullRomCurve3(looks, false, 'catmullrom', 0.35);
+    this.activeTourStages = stages;
+    this.tourDuration = THREE.MathUtils.clamp(this.tourPosCurve.getLength() * 0.27, 16, 27);
+  }
+
+  private buildDynamicFloor2Tour(startPos: THREE.Vector3, startLook: THREE.Vector3): void {
+    const safeStart = new THREE.Vector3(
+      THREE.MathUtils.clamp(startPos.x, -21.2, 21.2),
+      MEZZANINE_EYE_Y,
+      THREE.MathUtils.clamp(startPos.z, -10.2, 16.0)
+    );
+    // Keep clear of 3-laptop console collider (|x| <= 3.1, z: 9.45..11.85) & lift shaft (x: -9.64..-7.16, z: 11.8..14.28)
+    if (Math.abs(safeStart.x) <= 3.2 && safeStart.z >= 9.2 && safeStart.z < 12.2) {
+      safeStart.z = 12.5;
+    }
+    if (safeStart.x > -10.0 && safeStart.x < -6.8 && safeStart.z > 11.4 && safeStart.z < 14.7) {
+      safeStart.x = LIFT_PORTAL_X;
+      safeStart.z = LIFT_CENTER_Z;
+    }
+
+    const pts: THREE.Vector3[] = [];
+    const looks: THREE.Vector3[] = [];
+    const stages: Array<{ label_id: string; label_en: string; floor: FloorLevel; zoneId: ZoneId }> = [];
+
+    const stageConsole = {
+      label_id: 'Mezanin U · Konsol Multi-Laptop & Videotron (L2)',
+      label_en: 'U-Mezzanine · Multi-Laptop Console & Videotron (L2)',
+      floor: 'L2' as FloorLevel,
+      zoneId: 'concourse' as ZoneId,
+    };
+    const stageEast = {
+      label_id: 'Sayap Timur Mezanin U (L2)',
+      label_en: 'U-Mezzanine East Wing (L2)',
+      floor: 'L2' as FloorLevel,
+      zoneId: 'server' as ZoneId,
+    };
+    const stageWest = {
+      label_id: 'Sayap Barat Mezanin U (L2)',
+      label_en: 'U-Mezzanine West Wing (L2)',
+      floor: 'L2' as FloorLevel,
+      zoneId: 'scp' as ZoneId,
+    };
+    const stageLift = {
+      label_id: 'SOP 1: Berjalan Menuju Lift Kaca (L2)',
+      label_en: 'SOP 1: Walking to Glass Lift (L2)',
+      floor: 'L2' as FloorLevel,
+      zoneId: 'lobby' as ZoneId,
+    };
+
+    const pushPt = (
+      p: THREE.Vector3,
+      l: THREE.Vector3,
+      stage: { label_id: string; label_en: string; floor: FloorLevel; zoneId: ZoneId }
+    ) => {
+      if (pts.length > 0 && pts[pts.length - 1].distanceToSquared(p) < 0.35) {
+        return;
+      }
+      pts.push(p);
+      looks.push(l);
+      stages.push(stage);
+    };
+
+    const vtLook = new THREE.Vector3(0, 7.6, -11.2);
+    const eastLook = new THREE.Vector3(8.0, 2.8, -5.0);
+    const westLook = new THREE.Vector3(-8.0, 2.8, -4.0);
+    const liftLook = new THREE.Vector3(LIFT_CENTER_X, MEZZANINE_EYE_Y, LIFT_CENTER_Z);
+
+    const onEastWing = safeStart.x >= 15.5 && safeStart.z < 9.5;
+    const onWestWing = safeStart.x <= -15.5 && safeStart.z < 9.5;
+    const initialStage = onEastWing ? stageEast : onWestWing ? stageWest : stageConsole;
+
+    pushPt(safeStart, startLook.clone(), initialStage);
+
+    // Note: z = 15.4 clears BOTH the Console (z <= 11.85) and Lift Shaft (z <= 14.28) across the entire front bridge
+    if (onEastWing) {
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-19.2, MEZZANINE_EYE_Y, -4.5), westLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), liftLook.clone(), stageLift);
+    } else if (onWestWing) {
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.2, MEZZANINE_EYE_Y, -4.5), eastLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 13.4), vtLook.clone(), stageConsole);
+    } else if (safeStart.x >= -3.5) {
+      // Starting on center/east Front Bridge -> tour East Wing -> Center Console -> West Wing -> Lift L2
+      if (safeStart.z < 12.8 && safeStart.x < 4.0) {
+        pushPt(new THREE.Vector3(safeStart.x, MEZZANINE_EYE_Y, 13.6), vtLook.clone(), stageConsole);
+      }
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 14.8), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.2, MEZZANINE_EYE_Y, -4.5), eastLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-19.2, MEZZANINE_EYE_Y, -4.5), westLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), liftLook.clone(), stageLift);
+    } else {
+      // Starting on West side of Front Bridge -> clear Lift shaft -> tour West Wing -> Center Console -> East Wing -> Lift L2
+      if (safeStart.x > -7.2) {
+        pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      }
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-19.2, MEZZANINE_EYE_Y, -4.5), westLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-18.8, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageWest);
+      pushPt(new THREE.Vector3(-5.0, MEZZANINE_EYE_Y, 15.4), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 15.2), vtLook.clone(), stageConsole);
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 15.0), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.2, MEZZANINE_EYE_Y, -4.5), eastLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(19.0, MEZZANINE_EYE_Y, 14.8), vtLook.clone(), stageEast);
+      pushPt(new THREE.Vector3(0.0, MEZZANINE_EYE_Y, 13.4), vtLook.clone(), stageConsole);
+    }
+
+    pushPt(
+      new THREE.Vector3(LIFT_PORTAL_X, MEZZANINE_EYE_Y, LIFT_CENTER_Z),
+      liftLook.clone(),
+      stageLift
+    );
+
+    this.tourPosCurve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.35);
+    this.tourLookCurve = new THREE.CatmullRomCurve3(looks, false, 'catmullrom', 0.35);
+    this.activeTourStages = stages;
+    this.tourDuration = THREE.MathUtils.clamp(this.tourPosCurve.getLength() * 0.22, 11, 18);
+  }
+
+  private clearTourState(): void {
+    if (this.tourActive) {
+      this.tourActive = false;
+      this.tourStartTimeMs = null;
+      this.lastTourStageIdx = -1;
+      this.callbacks.onTourStateChange?.(false);
+    }
+  }
+
+  public startCinematicTour(): void {
+    if (this.tourActive) return;
+
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+
+    // Resolve exact starting position & orientation from where the user currently is
+    const startPos = this.camera.position.clone();
+    let startFloor: FloorLevel =
+      this.camera.position.y >= MEZZANINE_TOP_Y - 1.2 ? 'L2' : this.currentFloor;
+
+    if (this.activeCameraPovId !== null && this.savedPrePovPose) {
+      startPos.copy(this.savedPrePovPose.pos);
+      this.yaw = this.savedPrePovPose.yaw;
+      this.pitch = this.savedPrePovPose.pitch;
+      this.camera.position.copy(startPos);
+      this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+      startFloor = this.savedPrePovPose.floor;
+    } else if (this.seatedChairId !== null) {
+      startPos.set(THREE.MathUtils.clamp(this.camera.position.x, -2.6, 2.6), MEZZANINE_EYE_Y, 12.4);
+      startFloor = 'L2';
+    } else if (this.elevatorRide?.active && Math.abs(this.camera.position.x - LIFT_CENTER_X) < 1.5) {
+      startFloor = this.currentFloor;
+      startPos.set(
+        LIFT_PORTAL_X,
+        startFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75,
+        LIFT_CENTER_Z
+      );
+    }
+
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+    this.elevatorRide = null;
+    this.transitionActive = false;
+    this.targetFov = 58;
+
+    this.camera.getWorldDirection(_lookDir);
+    const startLook = startPos.clone().addScaledVector(_lookDir, 8.5);
+
+    this.tourActive = true;
+    this.tourProgress = 0;
+    this.tourStartTimeMs = performance.now();
+    this.tourPhaseStartMs = this.tourStartTimeMs;
+    this.tourStartCamPos.copy(startPos);
+    this.tourStartYaw = this.yaw;
+    this.tourStartPitch = this.pitch;
+
+    if (startFloor === 'L2') {
+      this.currentFloor = 'L2';
+      this.callbacks.onFloorChange?.('L2');
+      this.tourReturnToL2AfterL1 = false;
+      this.buildDynamicFloor2Tour(startPos, startLook);
+      this.tourPhase = 'floor2_spline';
+      this.lastTourStageIdx = 0;
+      const firstStage = this.activeTourStages[0];
+      if (firstStage) {
+        this.callbacks.onTourStateChange?.(true, firstStage.label_id, firstStage.label_en);
+      }
+    } else {
+      this.currentFloor = 'L1';
+      this.callbacks.onFloorChange?.('L1');
+      this.tourReturnToL2AfterL1 = true;
+      this.buildDynamicFloor1Tour(startPos, startLook, true);
+      this.tourPhase = 'floor1_spline';
+      this.lastTourStageIdx = 0;
+      const firstStage = this.activeTourStages[0];
+      if (firstStage) {
+        if (this.activeZoneId !== firstStage.zoneId) {
+          this.activeZoneId = firstStage.zoneId;
+          this.callbacks.onZoneChange(firstStage.zoneId);
+        }
+        this.callbacks.onTourStateChange?.(true, firstStage.label_id, firstStage.label_en);
+      }
+    }
+  }
+
+  public stopCinematicTour(snapToSafeFloor = true): void {
+    if (this.introPlaying) {
+      this.skipIntro();
+      return;
+    }
+    if (!this.tourActive) return;
+    this.tourActive = false;
+    this.tourStartTimeMs = null;
+    this.lastTourStageIdx = -1;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.callbacks.onTourStateChange?.(false);
+
+    if (!snapToSafeFloor) return;
+
+    const px = this.camera.position.x;
+    const py = this.camera.position.y;
+    const pz = this.camera.position.z;
+
+    if (py >= MEZZANINE_TOP_Y - 1.2) {
+      this.currentFloor = 'L2';
+      this.callbacks.onFloorChange?.('L2');
+      this.elevatorCabinY = MEZZANINE_TOP_Y;
+      this.mezzanineStructure?.setElevatorPose(MEZZANINE_TOP_Y, 0, 0);
+      if (this.mezzanineStructure?.isWalkableOnMezzanine(px, pz)) {
+        this.startCameraTransition({ x: px, y: MEZZANINE_EYE_Y, z: pz }, undefined, 0);
+      } else {
+        this.startCameraTransition(
+          { x: 0, y: MEZZANINE_EYE_Y, z: 13.4 },
+          { x: 0, y: 7.4, z: -11.2 },
+          0
+        );
+      }
+    } else {
+      this.currentFloor = 'L1';
+      this.callbacks.onFloorChange?.('L1');
+      this.elevatorCabinY = 0;
+      this.mezzanineStructure?.setElevatorPose(0, 0, 0);
+      if (this.isWalkablePoint(px, pz)) {
+        this.startCameraTransition({ x: px, y: 1.75, z: pz }, undefined, 0);
+        this.detectNearestZone();
+      } else {
+        this.startCameraTransition(
+          { x: LIFT_PORTAL_X, y: 1.75, z: LIFT_CENTER_Z },
+          { x: 0, y: 2.2, z: 2.0 },
+          0
+        );
+      }
     }
   }
 
@@ -2774,6 +3295,18 @@ export class AirportSceneController {
     this.teleportToZone('lobby');
   }
 
+  private glideToZoneOnL1(zoneId: ZoneId): void {
+    const zone = ZONE_MAP[zoneId];
+    if (!zone) return;
+    this.currentFloor = 'L1';
+    this.callbacks.onFloorChange?.('L1');
+    this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, 0);
+    if (this.activeZoneId !== zoneId) {
+      this.activeZoneId = zoneId;
+      this.callbacks.onZoneChange(zoneId);
+    }
+  }
+
   public teleportToZone(zoneId: ZoneId): void {
     const zone = ZONE_MAP[zoneId];
     if (!zone) return;
@@ -2781,22 +3314,34 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
+    // SOP: Descending from Floor 2 to Floor 1 must use the Panoramic Glass Lift
+    if (this.currentFloor !== 'L1') {
+      this.rideElevator('L1', () => this.glideToZoneOnL1(zoneId));
+      return;
+    }
+
     this.elevatorRide = null;
     this.elevatorCabinY = 0;
     this.elevatorDoorL1Open = 0;
     this.elevatorDoorL2Open = 0;
     this.mezzanineStructure?.setElevatorPose(0, 0, 0);
+    this.glideToZoneOnL1(zoneId);
+  }
 
-    const floorChanged = this.currentFloor !== 'L1';
+  private glideToEquipmentOnL1(systemId: SystemId): void {
+    const sys = EQUIPMENT_SYSTEMS.find((s) => s.id === systemId);
+    if (!sys) return;
     this.currentFloor = 'L1';
     this.callbacks.onFloorChange?.('L1');
-    this.startCameraTransition(zone.cameraPosition, zone.cameraTarget, floorChanged ? 1.15 : 0);
-    if (this.activeZoneId !== zoneId) {
-      this.activeZoneId = zoneId;
-      this.callbacks.onZoneChange(zoneId);
+    this.startCameraTransition(sys.inspectFocusPosition, sys.inspectFocusTarget, 0);
+    if (this.activeZoneId !== sys.zoneId) {
+      this.activeZoneId = sys.zoneId;
+      this.callbacks.onZoneChange(sys.zoneId);
     }
   }
 
@@ -2807,23 +3352,23 @@ export class AirportSceneController {
       this.introPlaying = false;
       this.callbacks.onIntroStateChange(false);
     }
+    this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+
+    // SOP: Descending from Floor 2 to Floor 1 equipment must use the Panoramic Glass Lift
+    if (this.currentFloor !== 'L1') {
+      this.rideElevator('L1', () => this.glideToEquipmentOnL1(systemId));
+      return;
+    }
+
     this.elevatorRide = null;
     this.elevatorCabinY = 0;
     this.elevatorDoorL1Open = 0;
     this.elevatorDoorL2Open = 0;
     this.mezzanineStructure?.setElevatorPose(0, 0, 0);
-
-    const floorChanged = this.currentFloor !== 'L1';
-    this.currentFloor = 'L1';
-    this.callbacks.onFloorChange?.('L1');
-    this.startCameraTransition(sys.inspectFocusPosition, sys.inspectFocusTarget, floorChanged ? 1.15 : 0);
-    if (this.activeZoneId !== sys.zoneId) {
-      this.activeZoneId = sys.zoneId;
-      this.callbacks.onZoneChange(sys.zoneId);
-    }
+    this.glideToEquipmentOnL1(systemId);
   }
 
   public setSubsystemLayerFilter(layer: SubsystemLayer | 'ALL'): void {
@@ -2909,7 +3454,7 @@ export class AirportSceneController {
 
   private handlePointerDown(e: PointerEvent): void {
     if (e.button !== 0) return;
-    if (this.introPlaying) return;
+    if (this.introPlaying || this.tourActive) return;
     this.isDragging = true;
     this.dragMoved = false;
     this.lastPointerX = e.clientX;
@@ -2939,7 +3484,7 @@ export class AirportSceneController {
       return;
     }
 
-    if (!insideCanvas || this.introPlaying) {
+    if (!insideCanvas || this.introPlaying || this.tourActive) {
       this.setHoveredObject(null);
       this.floorReticle.visible = false;
       return;
@@ -3122,7 +3667,7 @@ export class AirportSceneController {
   private handlePointerUp(e: PointerEvent): void {
     if (!this.isDragging) return;
     this.isDragging = false;
-    if (this.dragMoved || this.introPlaying) return;
+    if (this.dragMoved || this.introPlaying || this.tourActive) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     _pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -3222,7 +3767,7 @@ export class AirportSceneController {
   }
 
   private handleWheel(e: WheelEvent): void {
-    if (this.introPlaying) return;
+    if (this.introPlaying || this.tourActive) return;
     e.preventDefault();
     if (this.activeCameraPovId !== null) {
       this.targetFov = THREE.MathUtils.clamp(this.targetFov + Math.sign(e.deltaY) * 4, 22, 72);
@@ -3250,6 +3795,13 @@ export class AirportSceneController {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if (
+      this.tourActive &&
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
+    ) {
+      this.stopCinematicTour(true);
+      return;
+    }
     if (
       this.videotronFocusMode &&
       ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
@@ -3315,6 +3867,114 @@ export class AirportSceneController {
     }
   }
 
+  private stepSopElevatorCamera(
+    t: number,
+    fromFloor: FloorLevel,
+    toFloor: FloorLevel,
+    startCamPos: THREE.Vector3,
+    startYaw: number,
+    startPitch: number
+  ): boolean {
+    const fromCabinY = fromFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
+    const toCabinY = toFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
+    const fromEyeY = fromFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
+    const toEyeY = toFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
+    const portalYaw = Math.PI / 2; // facing -X directly into the Panoramic Glass Lift doors
+    const enterYaw = -Math.PI / 2; // facing +X out of the Lift cabin
+    const exitYaw = toFloor === 'L2' ? -0.28 : -0.35;
+
+    const lerpAngle = (a: number, b: number, f: number) => {
+      let diff = b - a;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      return a + diff * f;
+    };
+
+    if (t < 1.05) {
+      // SOP 1: Walk on departure floor to the Lift Portal & open departure door
+      const p = THREE.MathUtils.smoothstep(t, 0, 1.05);
+      this.elevatorCabinY = fromCabinY;
+      const doorOpen = THREE.MathUtils.smoothstep(t, 0.45, 1.05);
+      this.elevatorDoorL1Open = fromFloor === 'L1' ? doorOpen : 0;
+      this.elevatorDoorL2Open = fromFloor === 'L2' ? doorOpen : 0;
+
+      // Avoid clipping through L2 Console desk when walking from East/Center L2 toward West Lift
+      const needsDetour = fromFloor === 'L2' && startCamPos.x > -3.2 && startCamPos.z < 12.2;
+      const detourZ = needsDetour ? Math.sin(p * Math.PI) * 1.45 : 0;
+      this.camera.position.set(
+        THREE.MathUtils.lerp(startCamPos.x, LIFT_PORTAL_X, p),
+        THREE.MathUtils.lerp(startCamPos.y, fromEyeY, p),
+        THREE.MathUtils.lerp(startCamPos.z, LIFT_CENTER_Z, p) + detourZ
+      );
+      this.yaw = lerpAngle(startYaw, portalYaw, p);
+      this.pitch = THREE.MathUtils.lerp(startPitch, -0.04, p);
+    } else if (t < 1.65) {
+      // Step cleanly through open Lift doorway into cabin and face atrium
+      const p = THREE.MathUtils.smoothstep(t, 1.05, 1.65);
+      this.elevatorCabinY = fromCabinY;
+      this.elevatorDoorL1Open = fromFloor === 'L1' ? 1 : 0;
+      this.elevatorDoorL2Open = fromFloor === 'L2' ? 1 : 0;
+      this.camera.position.set(
+        THREE.MathUtils.lerp(LIFT_PORTAL_X, LIFT_CENTER_X + 0.12, p),
+        fromEyeY,
+        LIFT_CENTER_Z
+      );
+      this.yaw = lerpAngle(portalYaw, enterYaw, p);
+      this.pitch = -0.04;
+    } else if (t < 2.0) {
+      // Close departure door cleanly
+      const p = THREE.MathUtils.smoothstep(t, 1.65, 2.0);
+      this.elevatorCabinY = fromCabinY;
+      this.elevatorDoorL1Open = fromFloor === 'L1' ? 1 - p : 0;
+      this.elevatorDoorL2Open = fromFloor === 'L2' ? 1 - p : 0;
+      this.camera.position.set(LIFT_CENTER_X + 0.12, fromEyeY, LIFT_CENTER_Z);
+      this.yaw = enterYaw;
+      this.pitch = -0.04;
+    } else if (t < 3.7) {
+      // SOP 2: Smooth vertical Lift ride inside glass shaft
+      const p = THREE.MathUtils.smoothstep(t, 2.0, 3.7);
+      this.elevatorCabinY = THREE.MathUtils.lerp(fromCabinY, toCabinY, p);
+      this.elevatorDoorL1Open = 0;
+      this.elevatorDoorL2Open = 0;
+      this.camera.position.set(
+        LIFT_CENTER_X + 0.12,
+        THREE.MathUtils.lerp(fromEyeY, toEyeY, p),
+        LIFT_CENTER_Z
+      );
+      this.yaw = enterYaw;
+      this.pitch = THREE.MathUtils.lerp(-0.04, -0.1, p);
+    } else if (t < 4.65) {
+      // Open destination door & step smoothly onto target floor
+      this.elevatorCabinY = toCabinY;
+      const doorOpen = THREE.MathUtils.smoothstep(t, 3.7, 4.05);
+      this.elevatorDoorL1Open = toFloor === 'L1' ? doorOpen : 0;
+      this.elevatorDoorL2Open = toFloor === 'L2' ? doorOpen : 0;
+      const p = THREE.MathUtils.smoothstep(t, 3.85, 4.65);
+      this.camera.position.set(
+        THREE.MathUtils.lerp(LIFT_CENTER_X + 0.12, LIFT_PORTAL_X + 1.1, p),
+        toEyeY,
+        THREE.MathUtils.lerp(LIFT_CENTER_Z, 12.3, p)
+      );
+      this.yaw = lerpAngle(enterYaw, exitYaw, p);
+      this.pitch = THREE.MathUtils.lerp(-0.1, -0.12, p);
+    } else {
+      this.elevatorCabinY = toCabinY;
+      this.mezzanineStructure?.setElevatorPose(
+        this.elevatorCabinY,
+        this.elevatorDoorL1Open,
+        this.elevatorDoorL2Open
+      );
+      return true;
+    }
+
+    this.mezzanineStructure?.setElevatorPose(
+      this.elevatorCabinY,
+      this.elevatorDoorL1Open,
+      this.elevatorDoorL2Open
+    );
+    return false;
+  }
+
   // ==================== ANIMATION LOOP ====================
 
   private tick = (): void => {
@@ -3355,84 +4015,208 @@ export class AirportSceneController {
           this.callbacks.onIntroZoneChange?.(tourZone);
         }
       }
+    } else if (this.tourActive) {
+      const nowMs = performance.now();
+      if (this.tourPhase === 'floor2_spline') {
+        if (this.tourStartTimeMs === null) {
+          this.tourStartTimeMs = nowMs;
+        }
+        this.tourProgress = (nowMs - this.tourStartTimeMs) / (this.tourDuration * 1000);
+        if (this.tourProgress >= 1) {
+          this.tourPosCurve.getPointAt(1, _targetPos);
+          this.tourLookCurve.getPointAt(1, _targetLook);
+          this.camera.position.copy(_targetPos);
+          this.camera.lookAt(_targetLook);
+          this.camera.getWorldDirection(_lookDir);
+          this.yaw = Math.atan2(-_lookDir.x, -_lookDir.z);
+          this.pitch = Math.asin(THREE.MathUtils.clamp(_lookDir.y, -0.9, 0.9));
+
+          // SOP: Board Glass Lift on Floor 2 and ride down to Floor 1
+          this.tourPhase = 'lift_to_l1';
+          this.tourPhaseStartMs = nowMs;
+          this.tourStartCamPos.copy(this.camera.position);
+          this.tourStartYaw = this.yaw;
+          this.tourStartPitch = this.pitch;
+          this.callbacks.onTourStateChange?.(
+            true,
+            'SOP 2: Turun Lift ke Lantai 1',
+            'SOP 2: Taking Lift Down to Floor 1'
+          );
+        } else {
+          const eased = THREE.MathUtils.smoothstep(this.tourProgress, 0, 1);
+          this.tourPosCurve.getPointAt(eased, _targetPos);
+          this.tourLookCurve.getPointAt(eased, _targetLook);
+          this.camera.position.copy(_targetPos);
+          this.camera.lookAt(_targetLook);
+          this.camera.getWorldDirection(_lookDir);
+          this.yaw = Math.atan2(-_lookDir.x, -_lookDir.z);
+          this.pitch = Math.asin(THREE.MathUtils.clamp(_lookDir.y, -0.9, 0.9));
+
+          if (this.activeTourStages.length > 0) {
+            const stageIdx = Math.min(
+              this.activeTourStages.length - 1,
+              Math.floor(eased * this.activeTourStages.length)
+            );
+            if (stageIdx !== this.lastTourStageIdx) {
+              this.lastTourStageIdx = stageIdx;
+              const st = this.activeTourStages[stageIdx];
+              if (this.activeZoneId !== st.zoneId) {
+                this.activeZoneId = st.zoneId;
+                this.callbacks.onZoneChange(st.zoneId);
+              }
+              this.callbacks.onTourStateChange?.(true, st.label_id, st.label_en);
+            }
+          }
+        }
+      } else if (this.tourPhase === 'lift_to_l1') {
+        const t = (nowMs - this.tourPhaseStartMs) / 1000;
+        const done = this.stepSopElevatorCamera(
+          t,
+          'L2',
+          'L1',
+          this.tourStartCamPos,
+          this.tourStartYaw,
+          this.tourStartPitch
+        );
+        if (this.elevatorCabinY <= MEZZANINE_TOP_Y * 0.5 && this.currentFloor !== 'L1') {
+          this.currentFloor = 'L1';
+          this.callbacks.onFloorChange?.('L1');
+        }
+        if (done) {
+          this.camera.getWorldDirection(_lookDir);
+          const exitLook = this.camera.position.clone().addScaledVector(_lookDir, 8.5);
+          this.buildDynamicFloor1Tour(this.camera.position, exitLook, false);
+          this.tourPhase = 'floor1_spline';
+          this.tourStartTimeMs = nowMs;
+          this.lastTourStageIdx = 0;
+          this.currentFloor = 'L1';
+          this.callbacks.onFloorChange?.('L1');
+          const firstStage = this.activeTourStages[0];
+          if (firstStage) {
+            this.callbacks.onTourStateChange?.(true, firstStage.label_id, firstStage.label_en);
+          }
+        }
+      } else if (this.tourPhase === 'floor1_spline') {
+        if (this.tourStartTimeMs === null) {
+          this.tourStartTimeMs = nowMs;
+        }
+        this.tourProgress = (nowMs - this.tourStartTimeMs) / (this.tourDuration * 1000);
+        if (this.tourProgress >= 1) {
+          this.tourPosCurve.getPointAt(1, _targetPos);
+          this.tourLookCurve.getPointAt(1, _targetLook);
+          this.camera.position.copy(_targetPos);
+          this.camera.lookAt(_targetLook);
+          this.camera.getWorldDirection(_lookDir);
+          this.yaw = Math.atan2(-_lookDir.x, -_lookDir.z);
+          this.pitch = Math.asin(THREE.MathUtils.clamp(_lookDir.y, -0.9, 0.9));
+
+          if (this.tourReturnToL2AfterL1) {
+            // Transition cleanly into SOP 2: Naik Lift ke Lantai 2 (Mezanin U)
+            this.tourPhase = 'lift_to_l2';
+            this.tourPhaseStartMs = nowMs;
+            this.tourStartCamPos.copy(this.camera.position);
+            this.tourStartYaw = this.yaw;
+            this.tourStartPitch = this.pitch;
+            this.callbacks.onTourStateChange?.(
+              true,
+              'SOP 2: Naik Lift ke Lantai 2 (Mezanin U)',
+              'SOP 2: Taking Lift Up to Floor 2 (U-Mezzanine)'
+            );
+          } else {
+            this.stopCinematicTour(true);
+          }
+        } else {
+          const eased = THREE.MathUtils.smoothstep(this.tourProgress, 0, 1);
+          this.tourPosCurve.getPointAt(eased, _targetPos);
+          this.tourLookCurve.getPointAt(eased, _targetLook);
+          this.camera.position.copy(_targetPos);
+          this.camera.lookAt(_targetLook);
+          this.camera.getWorldDirection(_lookDir);
+          this.yaw = Math.atan2(-_lookDir.x, -_lookDir.z);
+          this.pitch = Math.asin(THREE.MathUtils.clamp(_lookDir.y, -0.9, 0.9));
+
+          if (this.activeTourStages.length > 0) {
+            const stageIdx = Math.min(
+              this.activeTourStages.length - 1,
+              Math.floor(eased * this.activeTourStages.length)
+            );
+            if (stageIdx !== this.lastTourStageIdx) {
+              this.lastTourStageIdx = stageIdx;
+              const st = this.activeTourStages[stageIdx];
+              if (this.currentFloor !== st.floor) {
+                this.currentFloor = st.floor;
+                this.callbacks.onFloorChange?.(st.floor);
+              }
+              if (this.activeZoneId !== st.zoneId) {
+                this.activeZoneId = st.zoneId;
+                this.callbacks.onZoneChange(st.zoneId);
+              }
+              this.callbacks.onTourStateChange?.(true, st.label_id, st.label_en);
+            }
+          }
+        }
+      } else if (this.tourPhase === 'lift_to_l2') {
+        const t = (nowMs - this.tourPhaseStartMs) / 1000;
+        if (t < 4.65) {
+          const done = this.stepSopElevatorCamera(
+            t,
+            'L1',
+            'L2',
+            this.tourStartCamPos,
+            this.tourStartYaw,
+            this.tourStartPitch
+          );
+          if (this.elevatorCabinY >= MEZZANINE_TOP_Y * 0.5 && this.currentFloor !== 'L2') {
+            this.currentFloor = 'L2';
+            this.callbacks.onFloorChange?.('L2');
+          }
+          if (done) {
+            this.callbacks.onTourStateChange?.(
+              true,
+              'Meja Konsol Multi-Laptop & Videotron (L2)',
+              'Multi-Laptop Console & Videotron (L2)'
+            );
+          }
+        } else if (t < 6.1) {
+          // Close L2 lift door and walk smoothly to Mezanin U Console overlooking Videotron
+          const p = THREE.MathUtils.smoothstep(t, 4.65, 6.1);
+          this.elevatorCabinY = MEZZANINE_TOP_Y;
+          this.elevatorDoorL1Open = 0;
+          this.elevatorDoorL2Open = THREE.MathUtils.clamp(1 - (t - 4.65) / 0.55, 0, 1);
+          this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, this.elevatorDoorL2Open);
+          this.camera.position.set(
+            THREE.MathUtils.lerp(LIFT_PORTAL_X + 1.1, 0, p),
+            MEZZANINE_EYE_Y,
+            THREE.MathUtils.lerp(12.3, 13.4, p)
+          );
+          this.camera.lookAt(0, 7.6, -11.2);
+          this.camera.getWorldDirection(_lookDir);
+          this.yaw = Math.atan2(-_lookDir.x, -_lookDir.z);
+          this.pitch = Math.asin(THREE.MathUtils.clamp(_lookDir.y, -0.9, 0.9));
+        } else {
+          this.currentFloor = 'L2';
+          this.callbacks.onFloorChange?.('L2');
+          this.stopCinematicTour(true);
+        }
+      }
     } else {
       if (this.elevatorRide?.active) {
         const ride = this.elevatorRide;
         ride.elapsed += delta;
-        const t = ride.elapsed;
-        const fromCabinY = ride.fromFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
-        const toCabinY = ride.toFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
-        const fromEyeY = ride.fromFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
-        const toEyeY = ride.toFloor === 'L2' ? MEZZANINE_EYE_Y : 1.75;
-        const enterYaw = -Math.PI / 2; // facing +X out of the Lift portal
-        const exitYaw = ride.toFloor === 'L2' ? -0.28 : -0.35; // L2 looks across the U-shaped atrium toward Console & Videotron
-
-        const lerpAngle = (a: number, b: number, f: number) => {
-          let diff = b - a;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          return a + diff * f;
-        };
-
-        if (t < 0.75) {
-          // Phase 1: Open start door & glide camera into glass cabin
-          const p = THREE.MathUtils.smoothstep(t, 0, 0.75);
-          this.elevatorCabinY = fromCabinY;
-          const doorOpen = THREE.MathUtils.smoothstep(t, 0, 0.32);
-          this.elevatorDoorL1Open = ride.fromFloor === 'L1' ? doorOpen : 0;
-          this.elevatorDoorL2Open = ride.fromFloor === 'L2' ? doorOpen : 0;
-          this.camera.position.set(
-            THREE.MathUtils.lerp(ride.startCamPos.x, LIFT_CENTER_X + 0.12, p),
-            THREE.MathUtils.lerp(ride.startCamPos.y, fromEyeY, p),
-            THREE.MathUtils.lerp(ride.startCamPos.z, LIFT_CENTER_Z, p)
-          );
-          this.yaw = lerpAngle(ride.startYaw, enterYaw, p);
-          this.pitch = THREE.MathUtils.lerp(ride.startPitch, -0.04, p);
-        } else if (t < 1.1) {
-          // Phase 2: Close start door cleanly
-          const p = THREE.MathUtils.smoothstep(t, 0.75, 1.1);
-          this.elevatorCabinY = fromCabinY;
-          this.elevatorDoorL1Open = ride.fromFloor === 'L1' ? 1 - p : 0;
-          this.elevatorDoorL2Open = ride.fromFloor === 'L2' ? 1 - p : 0;
-          this.camera.position.set(LIFT_CENTER_X + 0.12, fromEyeY, LIFT_CENTER_Z);
-          this.yaw = enterYaw;
-          this.pitch = -0.04;
-        } else if (t < 2.75) {
-          // Phase 3: Smooth vertical elevator ride inside glass shaft
-          const p = THREE.MathUtils.smoothstep(t, 1.1, 2.75);
-          this.elevatorCabinY = THREE.MathUtils.lerp(fromCabinY, toCabinY, p);
-          this.elevatorDoorL1Open = 0;
-          this.elevatorDoorL2Open = 0;
-          this.camera.position.set(
-            LIFT_CENTER_X + 0.12,
-            THREE.MathUtils.lerp(fromEyeY, toEyeY, p),
-            LIFT_CENTER_Z
-          );
-          this.yaw = enterYaw;
-          this.pitch = THREE.MathUtils.lerp(-0.04, -0.1, p);
-        } else if (t < 3.65) {
-          // Phase 4: Open arrival door & step smoothly onto target floor
-          this.elevatorCabinY = toCabinY;
-          const doorOpen = THREE.MathUtils.smoothstep(t, 2.75, 3.1);
-          this.elevatorDoorL1Open = ride.toFloor === 'L1' ? doorOpen : 0;
-          this.elevatorDoorL2Open = ride.toFloor === 'L2' ? doorOpen : 0;
-          const p = THREE.MathUtils.smoothstep(t, 2.9, 3.65);
-          this.camera.position.set(
-            THREE.MathUtils.lerp(LIFT_CENTER_X + 0.12, -4.4, p),
-            toEyeY,
-            THREE.MathUtils.lerp(LIFT_CENTER_Z, 12.2, p)
-          );
-          this.yaw = lerpAngle(enterYaw, exitYaw, p);
-          this.pitch = THREE.MathUtils.lerp(-0.1, -0.14, p);
-        } else {
-          this.elevatorCabinY = toCabinY;
-          this.elevatorRide = null;
-        }
-        this.mezzanineStructure?.setElevatorPose(
-          this.elevatorCabinY,
-          this.elevatorDoorL1Open,
-          this.elevatorDoorL2Open
+        const done = this.stepSopElevatorCamera(
+          ride.elapsed,
+          ride.fromFloor,
+          ride.toFloor,
+          ride.startCamPos,
+          ride.startYaw,
+          ride.startPitch
         );
+        if (done) {
+          const onDone = ride.onComplete;
+          this.elevatorCabinY = ride.toFloor === 'L2' ? MEZZANINE_TOP_Y : 0;
+          this.elevatorRide = null;
+          onDone?.();
+        }
       } else {
         // Gently close landing doors if still open after exiting Lift
         if (this.elevatorDoorL1Open > 0.005 || this.elevatorDoorL2Open > 0.005) {

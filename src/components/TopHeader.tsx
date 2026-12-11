@@ -5,6 +5,8 @@ import {
   Grid2X2,
   Lightbulb,
   MapPin,
+  Mic,
+  MicOff,
   Moon,
   Power,
   Radar,
@@ -69,6 +71,12 @@ interface TopHeaderProps {
   lightCircuits: LightCircuitState;
   onToggleLightCircuit: (circuitId: LightCircuitId) => void;
   onSetAllLights: (on: boolean) => void;
+  voiceListening?: boolean;
+  voicePanelOpen?: boolean;
+  voiceSupported?: boolean;
+  voiceHasError?: boolean;
+  onToggleVoiceMic?: () => void;
+  onToggleVoicePanel?: () => void;
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -83,6 +91,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   lightCircuits,
   onToggleLightCircuit,
   onSetAllLights,
+  voiceListening = false,
+  voicePanelOpen = false,
+  voiceSupported = true,
+  voiceHasError = false,
+  onToggleVoiceMic,
+  onToggleVoicePanel,
 }) => {
   const [zoneMenuOpen, setZoneMenuOpen] = useState(false);
   const [lightMenuOpen, setLightMenuOpen] = useState(false);
@@ -164,6 +178,59 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </>
           )}
         </button>
+
+        {/* Voice Command Sensor Mic Toggle */}
+        {onToggleVoiceMic && (
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={onToggleVoiceMic}
+              onContextMenu={(e) => {
+                if (onToggleVoicePanel) {
+                  e.preventDefault();
+                  onToggleVoicePanel();
+                }
+              }}
+              title={
+                voiceListening
+                  ? lang === 'id'
+                    ? 'Sensor Suara Aktif — Klik untuk berhenti (V)'
+                    : 'Voice Sensor Active — Click to stop (V)'
+                  : !voiceSupported
+                    ? lang === 'id'
+                      ? 'Buka Panel Perintah Suara & Teks (V)'
+                      : 'Open Voice & Text Command Panel (V)'
+                    : lang === 'id'
+                      ? 'Aktifkan Kontrol Suara Bahasa Indonesia (V)'
+                      : 'Activate Indonesian Voice Command (V)'
+              }
+              className={`h-9 px-3 rounded-full text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                voiceListening
+                  ? 'bg-[#FFDB00] text-[#242424] border-[#FFDB00] font-bold shadow-sm'
+                  : voiceHasError
+                    ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-400/50'
+                    : voicePanelOpen
+                      ? 'bg-[#FFDB00]/15 hover:bg-[#FFDB00]/25 text-[#FFDB00] border-[#FFDB00]/45'
+                      : 'bg-[#262626] hover:bg-[#3D3D3D] text-[#F5F3EE] border-[#4A4A4A]'
+              }`}
+            >
+              {voiceSupported && !voiceHasError ? (
+                <Mic
+                  className={`w-4 h-4 shrink-0 ${
+                    voiceListening ? 'text-[#242424]' : 'text-[#FFDB00]'
+                  }`}
+                />
+              ) : (
+                <MicOff className="w-4 h-4 text-amber-300 shrink-0" />
+              )}
+              <span className="hidden md:inline">
+                {voiceListening
+                  ? lang === 'id' ? 'Mendengarkan' : 'Listening'
+                  : lang === 'id' ? 'Suara' : 'Voice'}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Room Light Switchboard Popover */}
         <div className="relative" ref={lightDropdownRef}>

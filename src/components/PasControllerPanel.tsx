@@ -57,6 +57,7 @@ interface PasControllerPanelProps {
   onTeleportZone: (zoneId: ZoneId) => void;
   onBroadcastStateChange: (activeZones: ZoneId[], mode: PasBroadcastMode | 'idle') => void;
   onSimulationCompleted: () => void;
+  externalExpandSignal?: number;
 }
 
 export const PasControllerPanel: React.FC<PasControllerPanelProps> = ({
@@ -65,6 +66,7 @@ export const PasControllerPanel: React.FC<PasControllerPanelProps> = ({
   onTeleportZone,
   onBroadcastStateChange,
   onSimulationCompleted,
+  externalExpandSignal = 0,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const [selectedZones, setSelectedZones] = useState<ZoneId[]>(['concourse', 'lobby']);
@@ -73,6 +75,12 @@ export const PasControllerPanel: React.FC<PasControllerPanelProps> = ({
   const [useVoice, setUseVoice] = useState(true);
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [vuLevel, setVuLevel] = useState(0);
+
+  useEffect(() => {
+    if (externalExpandSignal > 0) {
+      setExpanded(true);
+    }
+  }, [externalExpandSignal]);
 
   // Animate 100V amplifier VU output meter while actively broadcasting
   useEffect(() => {
