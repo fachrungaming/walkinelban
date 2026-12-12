@@ -15,7 +15,19 @@ export type VoiceIntentId =
   | 'GOTO_TOC'
   | 'OPEN_WINDOWS_CHROME'
   | 'OPEN_WINDOWS_MAP'
-  | 'OPEN_WINDOWS_MILESTONE';
+  | 'OPEN_WINDOWS_MILESTONE'
+  | 'HOLOGRAM_FOCUS'
+  | 'HOLOGRAM_SCALE'
+  | 'HOLOGRAM_LABELS_TOGGLE'
+  | 'HOLOGRAM_DISCONNECT'
+  | 'HOLOGRAM_EQUIP_XRAY'
+  | 'HOLOGRAM_EQUIP_WTMD'
+  | 'HOLOGRAM_EQUIP_PAS'
+  | 'HOLOGRAM_EQUIP_PABX'
+  | 'HOLOGRAM_EQUIP_FIDS'
+  | 'HOLOGRAM_EQUIP_CCTV'
+  | 'HOLOGRAM_EQUIP_SWITCH'
+  | 'HOLOGRAM_EQUIP_UPS';
 
 export interface VoiceIntentDefinition {
   id: VoiceIntentId;
@@ -464,6 +476,176 @@ export const VOICE_INTENT_REGISTRY: VoiceIntentDefinition[] = [
     samplePhrase: 'Buka Milestone',
     exactPhrases: ['buka milestone', 'buka cctv', 'lihat milestone', 'kamera milestone'],
     keywordGroups: [['milestone'], ['buka', 'cctv']],
+  },
+  {
+    id: 'HOLOGRAM_FOCUS',
+    category: 'workspace',
+    label_id: 'Fokus Proyektor Hologram 3D (Mezanin L2)',
+    label_en: 'Focus 3D Hologram Projector (L2 Mezzanine)',
+    samplePhrase: 'Buka proyektor hologram',
+    exactPhrases: [
+      'buka proyektor hologram',
+      'fokus proyektor hologram',
+      'fokus hologram',
+      'lihat hologram',
+      'proyektor hologram',
+      'hologram 3d',
+      'meja hologram',
+    ],
+    keywordGroups: [
+      ['proyektor', 'hologram'],
+      ['fokus', 'hologram'],
+      ['lihat', 'hologram'],
+      ['meja', 'hologram'],
+      ['hologram'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_SCALE',
+    category: 'workspace',
+    label_id: 'Ubah Skala Proyeksi Hologram (0.5x / 1.0x / 1.5x / OFF)',
+    label_en: 'Cycle Hologram Projection Scale',
+    samplePhrase: 'Skala hologram',
+    exactPhrases: ['skala hologram', 'ubah skala hologram', 'perbesar hologram', 'ukuran hologram'],
+    keywordGroups: [
+      ['skala', 'hologram'],
+      ['perbesar', 'hologram'],
+      ['ukuran', 'hologram'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_LABELS_TOGGLE',
+    category: 'workspace',
+    label_id: 'Toggle Label 3D Sub-Komponen Hologram',
+    label_en: 'Toggle 3D Hologram Sub-Component Labels',
+    samplePhrase: 'Label 3D hologram',
+    exactPhrases: ['label 3d', 'label hologram', 'nyalakan label 3d', 'matikan label 3d'],
+    keywordGroups: [
+      ['label', '3d'],
+      ['label', 'hologram'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_DISCONNECT',
+    category: 'workspace',
+    label_id: 'Putuskan Proyeksi Hologram (Standby)',
+    label_en: 'Disconnect Hologram Projection (Standby)',
+    samplePhrase: 'Putus hologram',
+    exactPhrases: ['putus hologram', 'disconnect hologram', 'matikan hologram', 'lepas hologram'],
+    keywordGroups: [
+      ['putus', 'hologram'],
+      ['disconnect', 'hologram'],
+      ['matikan', 'hologram'],
+      ['lepas', 'hologram'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_XRAY',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram Unit X-Ray Bagasi',
+    label_en: 'Project Baggage X-Ray Hologram',
+    samplePhrase: 'Proyeksi hologram X-Ray',
+    exactPhrases: ['proyeksi x ray', 'proyeksi hologram x ray', 'hologram x ray', 'hologram xray'],
+    keywordGroups: [
+      ['hologram', 'x', 'ray'],
+      ['hologram', 'xray'],
+      ['proyeksi', 'x', 'ray'],
+      ['proyeksi', 'xray'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_WTMD',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram WTMD & HHMD',
+    label_en: 'Project WTMD & HHMD Hologram',
+    samplePhrase: 'Proyeksi hologram WTMD',
+    exactPhrases: ['proyeksi wtmd', 'hologram wtmd', 'hologram hhmd', 'hologram detektor logam'],
+    keywordGroups: [
+      ['hologram', 'wtmd'],
+      ['proyeksi', 'wtmd'],
+      ['hologram', 'hhmd'],
+      ['detektor', 'logam'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_PAS',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram Public Address (PAS)',
+    label_en: 'Project Public Address (PAS) Hologram',
+    samplePhrase: 'Proyeksi hologram PAS',
+    exactPhrases: ['proyeksi pas', 'hologram pas', 'hologram tata suara', 'hologram public address'],
+    keywordGroups: [
+      ['hologram', 'pas'],
+      ['proyeksi', 'pas'],
+      ['hologram', 'suara'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_PABX',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram PABX / IP-PBX',
+    label_en: 'Project PABX / IP-PBX Hologram',
+    samplePhrase: 'Proyeksi hologram PABX',
+    exactPhrases: ['proyeksi pabx', 'hologram pabx', 'hologram ip pbx', 'buka pabx'],
+    keywordGroups: [
+      ['hologram', 'pabx'],
+      ['proyeksi', 'pabx'],
+      ['pabx'],
+      ['pbx'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_FIDS',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram FIDS & Master Clock',
+    label_en: 'Project FIDS & Master Clock Hologram',
+    samplePhrase: 'Proyeksi hologram FIDS',
+    exactPhrases: ['proyeksi fids', 'hologram fids', 'hologram jadwal'],
+    keywordGroups: [
+      ['hologram', 'fids'],
+      ['proyeksi', 'fids'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_CCTV',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram CCTV & VMS',
+    label_en: 'Project CCTV & VMS Hologram',
+    samplePhrase: 'Proyeksi hologram CCTV',
+    exactPhrases: ['proyeksi cctv', 'hologram cctv', 'hologram vms', 'proyeksi vms'],
+    keywordGroups: [
+      ['hologram', 'cctv'],
+      ['proyeksi', 'cctv'],
+      ['hologram', 'vms'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_SWITCH',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram Managed Switch & Server',
+    label_en: 'Project Managed Switch & Server Hologram',
+    samplePhrase: 'Proyeksi hologram Switch',
+    exactPhrases: ['proyeksi switch', 'hologram switch', 'hologram cisco', 'hologram server', 'hologram jaringan'],
+    keywordGroups: [
+      ['hologram', 'switch'],
+      ['hologram', 'cisco'],
+      ['hologram', 'server'],
+      ['proyeksi', 'switch'],
+    ],
+  },
+  {
+    id: 'HOLOGRAM_EQUIP_UPS',
+    category: 'workspace',
+    label_id: 'Proyeksikan Hologram UPS & Relay Proteksi',
+    label_en: 'Project UPS & Protection Relay Hologram',
+    samplePhrase: 'Proyeksi hologram UPS',
+    exactPhrases: ['proyeksi ups', 'hologram ups', 'hologram catu daya', 'hologram relay'],
+    keywordGroups: [
+      ['hologram', 'ups'],
+      ['proyeksi', 'ups'],
+      ['catu', 'daya'],
+      ['hologram', 'relay'],
+    ],
   },
 ];
 

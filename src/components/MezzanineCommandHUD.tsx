@@ -4,25 +4,28 @@ import {
   AlertTriangle,
   Box,
   Check,
+  Compass,
   Cpu,
   Eye,
   EyeOff,
   Layers,
-  Monitor,
-  Palette,
+  Orbit,
   PhoneCall,
   PowerOff,
   Radio,
   RotateCcw,
+  RotateCw,
   Send,
   Sparkles,
   Terminal,
   Upload,
-  Wrench,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { MEZZANINE_MODULE_MAP, MEZZANINE_MODULES } from '../data/mezzanineCatalog';
 import {
+  HologramScale,
   MezzanineDrawerTab,
   MezzaninePresetId,
   useMezzanineStore,
@@ -31,7 +34,9 @@ import { Language } from '../types/elban';
 
 interface MezzanineCommandHUDProps {
   lang: Language;
+  hologramFocusMode: boolean;
   onSelectPreset: (presetId: MezzaninePresetId) => void;
+  onExitFocus?: () => void;
 }
 
 const PRESET_BUTTONS: Array<{
@@ -39,11 +44,17 @@ const PRESET_BUTTONS: Array<{
   label_id: string;
   label_en: string;
 }> = [
-  { id: 'l1_videotron', label_id: 'Lantai 1 (Videotron)', label_en: 'Floor 1 (Videotron)' },
-  { id: 'l2_overview', label_id: 'Lantai 2 [Overview]', label_en: 'Floor 2 [Overview]' },
+  { id: 'l2_overview', label_id: 'Overview Pad', label_en: 'Pad Overview' },
   { id: 'l2_left_panel', label_id: 'Left Panel', label_en: 'Left Panel' },
   { id: 'l2_center_showcase', label_id: 'Center Showcase', label_en: 'Center Showcase' },
   { id: 'l2_right_diagnostics', label_id: 'Right Diagnostics', label_en: 'Right Diagnostics' },
+];
+
+const SCALE_OPTIONS: Array<{ value: HologramScale; label: string }> = [
+  { value: 0.5, label: '0.5x' },
+  { value: 1.0, label: '1.0x' },
+  { value: 1.5, label: '1.5x' },
+  { value: 0, label: 'OFF' },
 ];
 
 const PA_ZONE_CODES = [
@@ -59,22 +70,29 @@ const PA_ZONE_CODES = [
 
 export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
   lang,
+  hologramFocusMode,
   onSelectPreset,
+  onExitFocus,
 }) => {
   const {
     camera,
     mezzanine,
     diagnostics,
-    graphics,
     drawerOpen,
     activeDrawerTab,
     selectCandidate,
+    selectSubPart,
     equipDevice,
     disconnectDevice,
+    setHologramScale,
     cycleHologramScale,
+    setHologramZoom,
+    nudgeHologramYaw,
+    resetHologramView,
+    toggleAutoRotateHologram,
+    toggleOrbitalRings,
     toggle3DLabels,
     toggleFloatingPanels,
-    toggleWallTheme,
     setDrawerOpen,
     setActiveDrawerTab,
     toggleActuator,
@@ -88,6 +106,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
   } = useMezzanineStore();
 
   const [cliInput, setCliInput] = useState('');
+  const [centerModeOpen, setCenterModeOpen] = useState(false);
   const scopeCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const equippedMod = mezzanine.equippedDeviceId
@@ -110,7 +129,6 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
       ctx.fillStyle = '#090d16';
       ctx.fillRect(0, 0, w, h);
 
-      // Grid
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
       ctx.lineWidth = 1;
       for (let gx = 40; gx < w; gx += 40) {
@@ -163,56 +181,71 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
   };
 
   const tabs: Array<{ id: MezzanineDrawerTab; label_id: string; label_en: string; icon: React.ReactNode }> = [
-    { id: 'inventory', label_id: 'Inventori', label_en: 'Inventory', icon: <Box className="w-3.5 h-3.5" /> },
-    { id: 'diagnostics', label_id: 'Sinyal', label_en: 'Signal', icon: <Activity className="w-3.5 h-3.5" /> },
+    { id: 'inventory', label_id: 'Katalog', label_en: 'Catalog', icon: <Box className="w-3.5 h-3.5" /> },
+    { id: 'diagnostics', label_id: 'Diagnostik', label_en: 'Diagnostics', icon: <Activity className="w-3.5 h-3.5" /> },
     { id: 'serial', label_id: 'Serial CLI', label_en: 'Serial CLI', icon: <Terminal className="w-3.5 h-3.5" /> },
-    { id: 'supervisor', label_id: 'Supervisor', label_en: 'Supervisor', icon: <Monitor className="w-3.5 h-3.5" /> },
+    { id: 'supervisor', label_id: 'Simulasi', label_en: 'Simulate', icon: <Cpu className="w-3.5 h-3.5" /> },
   ];
 
   const hasActiveAlarm = diagnostics.floor1Alerts.some((a) => a.severity === 'ALARM');
 
   return (
     <div className="fixed top-20 right-4 z-20 flex flex-col items-end gap-2 max-w-[calc(100vw-2rem)]">
-      {/* Compact Floor / Mezzanine POV Switcher & Quick Toggles */}
-      <div className="bg-[#323232]/96 border border-[#4A4A4A] rounded-xl shadow-2xl p-2 flex flex-col gap-1.5 max-w-[min(430px,92vw)]">
+      {/* Compact Hologram Projector Control Bar */}
+      <div className="bg-[#1c212b] border border-[#3d4656] rounded-xl shadow-2xl p-2 flex flex-col gap-1.5 max-w-[min(450px,92vw)]">
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Layers className="w-3.5 h-3.5 text-[#FFDB00] shrink-0" />
+            <Layers className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
             <span className="font-mono-tech text-[10px] font-bold tracking-wider text-[#FFDB00] truncate">
-              {camera.activeFloor === 'L2'
-                ? 'LANTAI 2 · MEZANINE COMMAND DECK'
-                : 'LANTAI 1 · TERMINAL LEVEL'}
+              {equippedMod
+                ? `HOLOGRAM 3D · ${equippedMod.code}`
+                : 'HOLOGRAM 3D · STANDBY (IDLE)'}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(!drawerOpen)}
-            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
-              drawerOpen
-                ? 'bg-[#FFDB00] text-[#242424]'
-                : hasActiveAlarm
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-[#262626] text-[#F5F3EE] hover:bg-[#3D3D3D] border border-[#4A4A4A]'
-            }`}
-          >
-            <Wrench className="w-3 h-3" />
-            <span>{drawerOpen ? (lang === 'id' ? 'Tutup Konsol' : 'Close Deck') : lang === 'id' ? 'Konsol L2' : 'L2 Console'}</span>
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {hologramFocusMode && onExitFocus && (
+              <button
+                type="button"
+                onClick={onExitFocus}
+                className="px-2 py-1 rounded-lg bg-[#2b3342] hover:bg-[#384357] border border-[#4b5565] text-[#F5F3EE] text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                {lang === 'id' ? 'Keluar Fokus' : 'Exit Focus'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(!drawerOpen)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                drawerOpen
+                  ? 'bg-[#FFDB00] text-[#1c212b]'
+                  : hasActiveAlarm
+                    ? 'bg-red-600 text-white hover:bg-red-700'
+                    : 'bg-[#262d3b] text-[#F5F3EE] hover:bg-[#333c4e] border border-[#454f63]'
+              }`}
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>
+                {drawerOpen
+                  ? lang === 'id' ? 'Tutup HUD' : 'Close HUD'
+                  : lang === 'id' ? 'Panel 3-HUD' : '3-Panel HUD'}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Camera Preset Pills (FR-MZ-01) */}
+        {/* Camera Focus Presets (Left Panel / Center Showcase / Right Diagnostics) */}
         <div className="flex flex-wrap items-center gap-1">
           {PRESET_BUTTONS.map((btn) => {
-            const active = camera.activePreset === btn.id;
+            const active = hologramFocusMode && camera.activePreset === btn.id;
             return (
               <button
                 key={btn.id}
                 type="button"
                 onClick={() => onSelectPreset(btn.id)}
-                className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   active
-                    ? 'bg-[#FFDB00] text-[#242424] font-bold'
-                    : 'bg-[#242424] text-[#D6D3CB] hover:bg-[#3D3D3D] border border-[#454545]'
+                    ? 'bg-[#FFDB00] text-[#1c212b] font-bold'
+                    : 'bg-[#252c39] text-[#D6D3CB] hover:bg-[#333c4d] border border-[#3d4657]'
                 }`}
               >
                 {lang === 'id' ? btn.label_id : btn.label_en}
@@ -221,16 +254,16 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
           })}
         </div>
 
-        {/* Quick 3D Environment Toggles */}
-        <div className="flex flex-wrap items-center gap-1 pt-0.5 border-t border-[#454545]">
+        {/* Quick Hologram Controls */}
+        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[#343c4b]">
           <button
             type="button"
             onClick={cycleHologramScale}
-            title={lang === 'id' ? 'Siklus skala proyektor hologram (Shortcut: Z)' : 'Cycle hologram scale (Shortcut: Z)'}
-            className="px-2 py-1 rounded-md text-[11px] font-mono-tech font-semibold bg-[#242424] hover:bg-[#3D3D3D] text-cyan-300 border border-cyan-500/35 flex items-center gap-1 cursor-pointer"
+            title={lang === 'id' ? 'Siklus skala proyektor hologram (Z)' : 'Cycle hologram scale (Z)'}
+            className="px-2 py-1 rounded-md text-[11px] font-mono-tech font-semibold bg-[#252c39] hover:bg-[#333c4d] text-cyan-300 border border-cyan-500/40 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-3 h-3" />
-            <span>
+            <span className="tabular-nums">
               Holo: {mezzanine.hologramScale === 0 ? 'OFF' : `${mezzanine.hologramScale.toFixed(1)}x`} (Z)
             </span>
           </button>
@@ -238,10 +271,10 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
           <button
             type="button"
             onClick={toggle3DLabels}
-            className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border ${
+            className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
               mezzanine.show3DLabels
                 ? 'bg-[#FFDB00]/15 text-[#FFDB00] border-[#FFDB00]/45'
-                : 'bg-[#242424] text-[#9E9B93] border-[#454545]'
+                : 'bg-[#252c39] text-[#9E9B93] border-[#3d4657]'
             }`}
           >
             {mezzanine.show3DLabels ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
@@ -250,22 +283,24 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
 
           <button
             type="button"
-            onClick={toggleWallTheme}
-            className="px-2 py-1 rounded-md text-[11px] font-semibold bg-[#242424] hover:bg-[#3D3D3D] text-pink-300 border border-pink-500/35 flex items-center gap-1 cursor-pointer"
+            onClick={toggleOrbitalRings}
+            className={`px-2 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer border ${
+              mezzanine.orbitalRingsVisible
+                ? 'bg-sky-500/15 text-sky-300 border-sky-400/45'
+                : 'bg-[#252c39] text-[#9E9B93] border-[#3d4657]'
+            }`}
           >
-            <Palette className="w-3 h-3" />
-            <span>
-              Dinding: {graphics.wallTheme === 'cyberpunk' ? 'Cyberpunk' : 'Standar'}
-            </span>
+            <Orbit className="w-3 h-3" />
+            <span>Orbit: {mezzanine.orbitalRingsVisible ? 'ON' : 'OFF'}</span>
           </button>
 
           <button
             type="button"
             onClick={toggleFloatingPanels}
-            className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer border ${
+            className={`px-2 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer border ${
               mezzanine.showFloatingPanels
                 ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40'
-                : 'bg-[#242424] text-[#9E9B93] border-[#454545]'
+                : 'bg-[#252c39] text-[#9E9B93] border-[#3d4657]'
             }`}
           >
             HUD 3D: {mezzanine.showFloatingPanels ? 'ON' : 'OFF'}
@@ -273,32 +308,137 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
         </div>
       </div>
 
-      {/* Expandable Mezzanine Command Drawer */}
+      {/* Expandable 3-Panel Floating HUD Command Drawer */}
       {drawerOpen && (
-        <div className="w-[410px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-14rem)] bg-[#282828]/98 border border-[#4A4A4A] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#F5F3EE]">
-          {/* Drawer Header + Tabs */}
-          <div className="bg-[#202020] px-3 py-2.5 border-b border-[#454545] flex items-center justify-between gap-2 shrink-0">
+        <div className="w-[435px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-14.5rem)] bg-[#1c212b] border border-[#3d4656] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#F5F3EE]">
+          {/* Header */}
+          <div className="bg-[#151922] px-3.5 py-2.5 border-b border-[#343c4b] flex items-center justify-between gap-2 shrink-0">
             <div className="min-w-0">
               <div className="font-mono-tech text-[10px] text-cyan-300 truncate">
-                MZ-DECK · {equippedMod ? `${equippedMod.code} LINKED` : 'BUS DISCONNECTED'}
+                {equippedMod
+                  ? `${equippedMod.code} · ${equippedMod.category} · ${diagnostics.connectionState}`
+                  : 'PROYEKTOR HOLOGRAM L2 · SIAGA (DISCONNECTED)'}
               </div>
               <div className="font-charm text-base font-bold text-white truncate">
-                <span className="marker-highlight-underline">
-                  {lang === 'id' ? 'Stasiun Komando Mezanine' : 'Mezzanine Command Station'}
-                </span>
+                {lang === 'id'
+                  ? 'Proyektor Hologram Airport Technology'
+                  : 'Airport Technology 3D Hologram Projector'}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(false)}
-              className="p-1.5 rounded-lg bg-[#323232] hover:bg-[#3D3D3D] border border-[#4A4A4A] text-[#FFDB00] cursor-pointer shrink-0"
-              aria-label="Close drawer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCenterModeOpen((v) => !v)}
+                className={`px-2 py-1 rounded-lg text-[10px] font-mono-tech font-bold border whitespace-nowrap shrink-0 cursor-pointer ${
+                  centerModeOpen
+                    ? 'bg-cyan-400 text-[#151922] border-cyan-300'
+                    : 'bg-[#252c39] text-cyan-300 border-[#3d4657] hover:bg-[#313a4a]'
+                }`}
+              >
+                {lang === 'id' ? 'Kontrol 3D' : '3D Rig'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="p-1.5 rounded-lg bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-[#FFDB00] cursor-pointer shrink-0"
+                aria-label="Close drawer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-4 gap-1 p-1.5 bg-[#242424] border-b border-[#454545] shrink-0">
+          {/* Inline Center Showcase Transform Controls Strip */}
+          {centerModeOpen && (
+            <div className="bg-[#181d27] px-3 py-2 border-b border-[#343c4b] space-y-2 shrink-0">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="font-mono-tech text-[10px] text-slate-300">
+                  {lang === 'id' ? 'SKALA PROYEKSI (Z):' : 'PROJECTION SCALE (Z):'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {SCALE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => setHologramScale(opt.value)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono-tech font-bold cursor-pointer ${
+                        mezzanine.hologramScale === opt.value
+                          ? 'bg-[#FFDB00] text-[#1c212b]'
+                          : 'bg-[#252c39] text-slate-200 hover:bg-[#333c4d]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => nudgeHologramYaw(-0.4)}
+                    className="p-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-slate-200 cursor-pointer"
+                    title={lang === 'id' ? 'Putar Kiri' : 'Rotate Left'}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => nudgeHologramYaw(0.4)}
+                    className="p-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-slate-200 cursor-pointer"
+                    title={lang === 'id' ? 'Putar Kanan' : 'Rotate Right'}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleAutoRotateHologram}
+                    className={`px-2 py-1 rounded text-[10px] font-mono-tech font-bold cursor-pointer border ${
+                      mezzanine.autoRotateHologram
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : 'bg-[#252c39] text-slate-300 border-[#3d4657]'
+                    }`}
+                  >
+                    {mezzanine.autoRotateHologram ? 'AUTO-SPIN ON' : 'MANUAL'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setHologramZoom(mezzanine.hologramZoom - 0.15)}
+                    className="p-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-slate-200 cursor-pointer"
+                    title="Zoom Out"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono-tech text-[11px] text-cyan-300 tabular-nums px-1">
+                    {mezzanine.hologramZoom.toFixed(1)}x
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setHologramZoom(mezzanine.hologramZoom + 0.15)}
+                    className="p-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-slate-200 cursor-pointer"
+                    title="Zoom In"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetHologramView}
+                    className="p-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-[#FFDB00] cursor-pointer"
+                    title={lang === 'id' ? 'Reset Proyeksi' : 'Reset Projection'}
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Drawer Tabs */}
+          <div className="grid grid-cols-4 gap-1 p-1.5 bg-[#191e28] border-b border-[#343c4b] shrink-0">
             {tabs.map((t) => {
               const active = activeDrawerTab === t.id;
               return (
@@ -306,10 +446,10 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   key={t.id}
                   type="button"
                   onClick={() => setActiveDrawerTab(t.id)}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
                     active
-                      ? 'bg-[#FFDB00] text-[#242424] font-bold'
-                      : 'bg-[#323232] text-[#D6D3CB] hover:bg-[#3D3D3D]'
+                      ? 'bg-[#FFDB00] text-[#1c212b] font-bold'
+                      : 'bg-[#252c39] text-[#D6D3CB] hover:bg-[#333c4d]'
                   }`}
                 >
                   {t.icon}
@@ -319,9 +459,9 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
             })}
           </div>
 
-          {/* Drawer Content Body */}
+          {/* Drawer Body */}
           <div className="p-3 overflow-y-auto elban-scroll space-y-3">
-            {/* TAB 1: LEFT PANEL INVENTORY */}
+            {/* TAB 1: LEFT PANEL — KATALOG PERALATAN AIRPORT TECHNOLOGY */}
             {activeDrawerTab === 'inventory' && (
               <>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -337,50 +477,79 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                           isEquipped
                             ? 'bg-cyan-950/60 border-[#FFDB00]'
                             : isSelected
-                              ? 'bg-[#3A3A3A] border-cyan-400'
-                              : 'bg-[#202020] border-[#454545] hover:bg-[#323232]'
+                              ? 'bg-[#2b3344] border-cyan-400'
+                              : 'bg-[#171b24] border-[#333c4d] hover:bg-[#242a38]'
                         }`}
                       >
                         <div className="flex items-center justify-between text-[10px] font-mono-tech">
                           <span style={{ color: mod.accentHex }} className="font-bold">
                             {mod.code}
                           </span>
-                          {isEquipped && (
-                            <span className="text-[#FFDB00] font-bold">EQUIP</span>
-                          )}
+                          {isEquipped && <span className="text-[#FFDB00] font-bold">EQUIP</span>}
                         </div>
                         <div className="text-xs font-bold text-white mt-0.5 line-clamp-2 leading-snug">
                           {lang === 'id' ? mod.name_id : mod.name_en}
                         </div>
-                        <div className="text-[10px] font-mono-tech text-[#A8A59E] mt-1 truncate">
-                          {mod.voltage}
+                        <div className="text-[10px] font-mono-tech text-[#9ca3af] mt-1 truncate">
+                          {lang === 'id' ? mod.category : mod.category_en}
                         </div>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Selected Module Specs & Equip Action */}
-                <div className="rounded-lg bg-[#202020] border border-[#454545] p-2.5 space-y-2">
+                {/* Selected Candidate Spec & Sub-Part Callout Inspector */}
+                <div className="rounded-lg bg-[#171b24] border border-[#343c4b] p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tech text-xs font-bold text-cyan-300">
+                    <span className="font-mono-tech text-xs font-bold text-cyan-300 truncate">
                       {candidateMod.code} · {candidateMod.protocol}
                     </span>
-                    <span className="text-[10px] font-mono-tech text-[#FFDB00]">
+                    <span className="text-[10px] font-mono-tech text-[#FFDB00] tabular-nums shrink-0">
                       {candidateMod.frequencyHz} Hz
                     </span>
                   </div>
                   <p className="text-xs text-[#D6D3CB] leading-relaxed">
                     {lang === 'id' ? candidateMod.summary_id : candidateMod.summary_en}
                   </p>
-                  <div className="text-[11px] font-mono-tech text-[#A8A59E]">
-                    {candidateMod.connectors.join(' · ')}
+
+                  {/* Sub-component 3D callout selector */}
+                  <div className="space-y-1">
+                    <div className="font-mono-tech text-[10px] text-[#9ca3af]">
+                      {lang === 'id'
+                        ? 'SUB-KOMPONEN & SOROTAN LABEL 3D:'
+                        : 'SUB-COMPONENTS & 3D CALLOUT HIGHLIGHT:'}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {candidateMod.subParts.map((sp) => {
+                        const activeSub = mezzanine.selectedSubPartId === sp.id;
+                        return (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            onClick={() => {
+                              if (mezzanine.equippedDeviceId !== candidateMod.id) {
+                                equipDevice(candidateMod.id);
+                              }
+                              selectSubPart(sp.id);
+                            }}
+                            className={`px-2 py-1 rounded text-[10px] font-mono-tech font-semibold cursor-pointer border transition-colors ${
+                              activeSub
+                                ? 'bg-[#FFDB00] text-[#1c212b] border-[#FFDB00] font-bold'
+                                : 'bg-[#232936] text-cyan-200 border-[#384152] hover:bg-[#2d3546]'
+                            }`}
+                          >
+                            {sp.code} · {lang === 'id' ? sp.name_id : sp.name_en}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => equipDevice(candidateMod.id)}
-                      className="flex-1 py-2 px-3 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold cursor-pointer transition-colors"
+                      className="flex-1 py-2 px-3 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#1c212b] text-xs font-bold cursor-pointer transition-colors"
                     >
                       + SELECT / EQUIP
                     </button>
@@ -398,10 +567,10 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
               </>
             )}
 
-            {/* TAB 2: RIGHT PANEL SIGNAL & SCHEMATIC DIAGNOSTICS */}
+            {/* TAB 2: RIGHT DIAGNOSTICS — SIGNAL, SCHEMATIC & DISCONNECT */}
             {activeDrawerTab === 'diagnostics' && (
               <>
-                <div className="flex items-center justify-between text-xs font-mono-tech bg-[#202020] border border-[#454545] px-2.5 py-2 rounded-lg">
+                <div className="flex items-center justify-between text-xs font-mono-tech bg-[#171b24] border border-[#343c4b] px-2.5 py-2 rounded-lg">
                   <span
                     className={
                       diagnostics.connectionState === 'DISCONNECTED'
@@ -411,20 +580,20 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   >
                     {diagnostics.connectionState}
                   </span>
-                  <span className="text-cyan-300">
+                  <span className="text-cyan-300 tabular-nums">
                     V = {diagnostics.voltageReading.toFixed(2)} V
                   </span>
-                  <span className="text-[#FFDB00]">
+                  <span className="text-[#FFDB00] tabular-nums">
                     F = {diagnostics.waveformFrequencyHz} Hz
                   </span>
                 </div>
 
-                <div className="rounded-lg overflow-hidden border border-[#454545] bg-[#090d16]">
+                <div className="rounded-lg overflow-hidden border border-[#343c4b] bg-[#090d16]">
                   <canvas
                     ref={scopeCanvasRef}
-                    width={360}
-                    height={136}
-                    className="w-full h-[136px] block"
+                    width={380}
+                    height={132}
+                    className="w-full h-[132px] block"
                   />
                 </div>
 
@@ -438,9 +607,9 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                       (blk, i) => (
                         <div
                           key={blk}
-                          className="px-2 py-1.5 rounded bg-[#202020] border border-[#454545] text-[11px] font-mono-tech text-cyan-200 flex items-center gap-1.5"
+                          className="px-2 py-1.5 rounded bg-[#171b24] border border-[#343c4b] text-[11px] font-mono-tech text-cyan-200 flex items-center gap-1.5"
                         >
-                          <span className="text-[#FFDB00] font-bold">{i + 1}.</span>
+                          <span className="text-[#FFDB00] font-bold tabular-nums">{i + 1}.</span>
                           <span className="truncate">{blk}</span>
                         </div>
                       )
@@ -448,11 +617,17 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   </div>
                 </div>
 
+                {equippedMod && (
+                  <div className="text-[11px] font-mono-tech text-[#9ca3af] bg-[#171b24] border border-[#343c4b] rounded-lg px-2.5 py-1.5">
+                    {equippedMod.connectors.join(' · ')}
+                  </div>
+                )}
+
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => equipDevice(candidateMod.id)}
-                    className="flex-1 py-2 px-3 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold cursor-pointer"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#1c212b] text-xs font-bold cursor-pointer"
                   >
                     + SELECT / EQUIP
                   </button>
@@ -468,38 +643,37 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
               </>
             )}
 
-            {/* TAB 3: MZ-EQ-03 SERIAL CLI & MZ-EQ-01 ACTUATOR */}
+            {/* TAB 3: SERIAL CLI & RELAY / FIRMWARE CONTROL */}
             {activeDrawerTab === 'serial' && (
               <>
-                <div className="flex items-center justify-between gap-2 bg-[#202020] border border-[#454545] rounded-lg px-2.5 py-2">
+                <div className="flex items-center justify-between gap-2 bg-[#171b24] border border-[#343c4b] rounded-lg px-2.5 py-2">
                   <div>
-                    <div className="font-mono-tech text-[10px] text-pink-300 font-bold">
-                      MZ-EQ-01 · ACTUATOR & LIMIT SW1
+                    <div className="font-mono-tech text-[10px] text-amber-300 font-bold">
+                      HOLO-IO · INTERLOCK & RELAY PROTEKSI
                     </div>
                     <div className="text-xs font-semibold text-white">
                       {diagnostics.actuatorActive
                         ? lang === 'id'
-                          ? 'Aktuator Aktif (Limit Switch Tertutup)'
-                          : 'Actuator Engaged (Limit SW1 Closed)'
+                          ? 'Relay Aktif / Mode Uji Interlock'
+                          : 'Relay Engaged / Interlock Test Active'
                         : lang === 'id'
-                          ? 'Posisi Siaga (Home)'
-                          : 'Standby Position (Home)'}
+                          ? 'Relay Siaga (Kondisi Normal)'
+                          : 'Relay Normal (Standby)'}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => toggleActuator()}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                       diagnostics.actuatorActive
-                        ? 'bg-pink-600 text-white'
-                        : 'bg-[#323232] text-[#F5F3EE] hover:bg-[#3D3D3D] border border-[#4A4A4A]'
+                        ? 'bg-red-600 text-white'
+                        : 'bg-[#252c39] text-[#F5F3EE] hover:bg-[#333c4d] border border-[#3d4657]'
                     }`}
                   >
-                    {diagnostics.actuatorActive ? 'Retract' : 'Engage'}
+                    {diagnostics.actuatorActive ? 'Reset Relay' : 'Trigger Relay'}
                   </button>
                 </div>
 
-                {/* Firmware IDE Verify & Upload */}
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="font-mono-tech text-[11px] text-emerald-400 font-bold">
                     FW: {diagnostics.firmwareVersion}
@@ -508,7 +682,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                     <button
                       type="button"
                       onClick={verifyScript}
-                      className="px-2.5 py-1 rounded bg-[#202020] hover:bg-[#3D3D3D] border border-cyan-500/45 text-cyan-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded bg-[#171b24] hover:bg-[#2a3140] border border-cyan-500/45 text-cyan-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Verify</span>
@@ -516,7 +690,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                     <button
                       type="button"
                       onClick={uploadFirmware}
-                      className="px-2.5 py-1 rounded bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded bg-[#FFDB00] hover:bg-[#E6C500] text-[#1c212b] text-xs font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Upload className="w-3.5 h-3.5" />
                       <span>Upload</span>
@@ -524,8 +698,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   </div>
                 </div>
 
-                {/* Terminal Log Output */}
-                <div className="bg-[#090d16] border border-[#454545] rounded-lg p-2.5 h-40 overflow-y-auto elban-scroll font-mono-tech text-[11px] space-y-1">
+                <div className="bg-[#090d16] border border-[#343c4b] rounded-lg p-2.5 h-36 overflow-y-auto elban-scroll font-mono-tech text-[11px] space-y-1">
                   {diagnostics.serialLogs.map((log) => (
                     <div
                       key={log.id}
@@ -545,37 +718,35 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   ))}
                 </div>
 
-                {/* Quick Command Presets */}
                 <div className="flex flex-wrap gap-1">
-                  {['help', 'relay 1 on', 'relay 1 off', 'adc 0 3.8', 'status', 'clear'].map((cmd) => (
+                  {['help', 'equip 1', 'equip 4', 'scale 1.5', 'relay 1 on', 'adc 0 24', 'disconnect', 'clear'].map((cmd) => (
                     <button
                       key={cmd}
                       type="button"
                       onClick={() => runSerialCommand(cmd)}
-                      className="px-2 py-0.5 rounded bg-[#202020] hover:bg-[#3D3D3D] border border-[#454545] font-mono-tech text-[10px] text-cyan-200 cursor-pointer"
+                      className="px-2 py-0.5 rounded bg-[#171b24] hover:bg-[#2a3140] border border-[#343c4b] font-mono-tech text-[10px] text-cyan-200 cursor-pointer"
                     >
                       {cmd}
                     </button>
                   ))}
                 </div>
 
-                {/* CLI Prompt Input */}
                 <form onSubmit={handleSendCli} className="flex items-center gap-1.5">
-                  <div className="flex-1 flex items-center bg-[#181818] border border-[#4A4A4A] rounded-lg px-2.5 py-1.5">
+                  <div className="flex-1 flex items-center bg-[#141821] border border-[#3d4656] rounded-lg px-2.5 py-1.5">
                     <span className="font-mono-tech text-xs text-[#FFDB00] mr-1.5 shrink-0">
-                      SERIAL &gt;
+                      CLI &gt;
                     </span>
                     <input
                       type="text"
                       value={cliInput}
                       onChange={(e) => setCliInput(e.target.value)}
-                      placeholder="relay 1 on"
+                      placeholder="equip 2 | relay 1 on | scale 1.5"
                       className="w-full bg-transparent text-xs font-mono-tech text-white outline-none"
                     />
                   </div>
                   <button
                     type="submit"
-                    className="p-2 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] cursor-pointer shrink-0"
+                    className="p-2 rounded-lg bg-[#FFDB00] hover:bg-[#E6C500] text-[#1c212b] cursor-pointer shrink-0"
                     aria-label="Send serial command"
                   >
                     <Send className="w-3.5 h-3.5" />
@@ -584,15 +755,14 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
               </>
             )}
 
-            {/* TAB 4: MZ-EQ-02 PA/IP-PBX & MZ-EQ-04 VMS/FIDS/FLOOR-1 SYNC */}
+            {/* TAB 4: SIMULASI & SINKRONISASI SISTEM BANDARA */}
             {activeDrawerTab === 'supervisor' && (
               <>
-                {/* MZ-EQ-02 PA & IP-PBX */}
-                <div className="rounded-lg bg-[#202020] border border-[#454545] p-2.5 space-y-2">
+                <div className="rounded-lg bg-[#171b24] border border-[#343c4b] p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono-tech text-[11px] font-bold text-amber-300 flex items-center gap-1">
                       <Radio className="w-3.5 h-3.5" />
-                      MZ-EQ-02 · PA & IP-PBX
+                      PAS ZONA & IP-PBX TRUNK
                     </span>
                     <button
                       type="button"
@@ -622,8 +792,8 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                           onClick={() => togglePaZone(z)}
                           className={`py-1 px-1 rounded text-[10px] font-mono-tech font-bold cursor-pointer transition-colors ${
                             active
-                              ? 'bg-amber-400 text-[#242424]'
-                              : 'bg-[#2C2C2C] text-[#BDBAB2] hover:bg-[#3D3D3D]'
+                              ? 'bg-amber-400 text-[#1c212b]'
+                              : 'bg-[#252c39] text-[#BDBAB2] hover:bg-[#333c4d]'
                           }`}
                         >
                           {z}
@@ -633,14 +803,13 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   </div>
                 </div>
 
-                {/* MZ-EQ-04 VMS / Floor 1 Sync Simulator (FR-MZ-06) */}
-                <div className="rounded-lg bg-[#202020] border border-[#454545] p-2.5 space-y-2">
+                <div className="rounded-lg bg-[#171b24] border border-[#343c4b] p-2.5 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-mono-tech text-[11px] font-bold text-cyan-300 flex items-center gap-1">
                       <Cpu className="w-3.5 h-3.5" />
-                      MZ-EQ-04 · SINKRONISASI L1 ↔ L2
+                      UJI TRIGGER L1 ↔ HOLOGRAM L2
                     </span>
-                    <span className="font-mono-tech text-[10px] text-emerald-400">
+                    <span className="font-mono-tech text-[10px] text-emerald-400 tabular-nums">
                       VLAN {diagnostics.ciscoVlanHealthPct.toFixed(1)}%
                     </span>
                   </div>
@@ -648,14 +817,15 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        equipDevice('mz-mod-wtmd');
                         triggerFloor1Alert(
                           'WTMD',
                           'ALARM',
                           'SCP Zona 2: Deteksi Logam Tinggi pada Gate WTMD',
                           'SCP Zone 2: High Metal Trigger at WTMD Gate'
-                        )
-                      }
+                        );
+                      }}
                       className="px-2 py-1.5 rounded bg-red-950/60 hover:bg-red-900/70 border border-red-500/45 text-[11px] font-semibold text-red-200 flex items-center gap-1 cursor-pointer"
                     >
                       <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -664,30 +834,32 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        equipDevice('mz-mod-ups');
                         triggerFloor1Alert(
                           'MCFA',
                           'ALARM',
-                          'Area Terbatas: Loop SLC Fire Alarm Notifier Aktif',
-                          'Restricted Area: MCFA Notifier Fire Loop Trigger'
-                        )
-                      }
+                          'Interlock Proteksi: Alarm Kebakaran & Relay Aktif',
+                          'Protection Interlock: Fire Loop & Relay Trigger'
+                        );
+                      }}
                       className="px-2 py-1.5 rounded bg-red-950/60 hover:bg-red-900/70 border border-red-500/45 text-[11px] font-semibold text-red-200 flex items-center gap-1 cursor-pointer"
                     >
                       <AlertTriangle className="w-3 h-3 shrink-0" />
-                      <span>Trigger MCFA</span>
+                      <span>Trigger Relay</span>
                     </button>
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        equipDevice('mz-mod-cisco');
                         triggerFloor1Alert(
                           'CISCO',
                           'ALARM',
-                          'Ruang Server: Port Gi1/0/24 VLAN 20 Link Down',
-                          'Server Room: Port Gi1/0/24 VLAN 20 Link Down'
-                        )
-                      }
+                          'Core Switch: Port Gi1/0/24 SFP+ VLAN 20 Down',
+                          'Core Switch: Port Gi1/0/24 SFP+ VLAN 20 Down'
+                        );
+                      }}
                       className="px-2 py-1.5 rounded bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/45 text-[11px] font-semibold text-amber-200 flex items-center gap-1 cursor-pointer"
                     >
                       <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -697,14 +869,13 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                     <button
                       type="button"
                       onClick={clearFloor1Alerts}
-                      className="px-2 py-1.5 rounded bg-[#323232] hover:bg-[#3D3D3D] border border-[#4A4A4A] text-[11px] font-semibold text-emerald-300 flex items-center justify-center gap-1 cursor-pointer"
+                      className="px-2 py-1.5 rounded bg-[#252c39] hover:bg-[#333c4d] border border-[#3d4657] text-[11px] font-semibold text-emerald-300 flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>Reset Normal</span>
                     </button>
                   </div>
 
-                  {/* Active Alert Feed */}
                   <div className="space-y-1 max-h-28 overflow-y-auto elban-scroll">
                     {diagnostics.floor1Alerts.map((al) => (
                       <div
@@ -712,7 +883,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
                         className={`px-2 py-1.5 rounded border text-[11px] ${
                           al.severity === 'ALARM'
                             ? 'bg-red-950/45 border-red-500/50 text-red-200'
-                            : 'bg-[#282828] border-[#454545] text-[#D6D3CB]'
+                            : 'bg-[#202632] border-[#343c4b] text-[#D6D3CB]'
                         }`}
                       >
                         <div className="font-mono-tech text-[10px] font-bold">

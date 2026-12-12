@@ -63,6 +63,8 @@ import {
   MEZZANINE_UNDERSIDE_Y,
   MezzanineStructureHandle,
 } from './mezzanineStructure';
+import { getHologramCameraPose } from './hologramProjector3D';
+import { MezzaninePresetId, useMezzanineStore } from '../store/useMezzanineStore';
 import { Built42UNetworkRack, create42UNetworkRack } from './serverRack42U';
 import { createAfterDraw, detectSoftwareGl, disposeObject3D } from './webglUtils';
 import { evaluateVideotronUvInteraction } from './windowsVideotronCanvas';
@@ -75,6 +77,8 @@ export interface AirportSceneCallbacks {
   onSeatedChairChange?: (chairId: MezzanineChairId | null) => void;
   onCameraPovChange?: (camId: string | null) => void;
   onVideotronFocusChange?: (focused: boolean) => void;
+  onHologramFocusChange?: (focused: boolean) => void;
+  onOpenHologramHud?: () => void;
   onIntroStateChange: (playing: boolean) => void;
   onIntroZoneChange?: (zoneId: ZoneId) => void;
   onTourStateChange?: (touring: boolean, stageLabel_id?: string, stageLabel_en?: string) => void;
@@ -259,6 +263,14 @@ export class AirportSceneController {
   } | null = null;
   private videotronFocusMode = false;
   private savedPreVideotronPose: {
+    pos: THREE.Vector3;
+    yaw: number;
+    pitch: number;
+    floor: FloorLevel;
+    fov: number;
+  } | null = null;
+  private hologramFocusMode = false;
+  private savedPreHologramPose: {
     pos: THREE.Vector3;
     yaw: number;
     pitch: number;
@@ -832,6 +844,9 @@ export class AirportSceneController {
       this.interactiveRoots.push(r);
     }
     for (const r of this.mezzanineStructure.videotronInteractiveRoots) {
+      this.interactiveRoots.push(r);
+    }
+    for (const r of this.mezzanineStructure.hologramInteractiveRoots) {
       this.interactiveRoots.push(r);
     }
     for (const box of this.mezzanineStructure.collisionBoxesFloor1) {
@@ -2596,6 +2611,89 @@ export class AirportSceneController {
     );
   }
 
+  private clearHologramFocusState(): void {
+    if (this.hologramFocusMode) {
+      this.hologramFocusMode = false;
+      this.savedPreHologramPose = null;
+      this.targetFov = 58;
+      this.callbacks.onHologramFocusChange?.(false);
+    }
+  }
+
+  private enterHologramFocusPose(preset: MezzaninePresetId): void {
+    if (preset === 'l1_videotron') {
+      this.clearHologramFocusState();
+      this.setFloorLevel('L1');
+      return;
+    }
+    if (!this.hologramFocusMode) {
+      this.savedPreHologramPose = {
+        pos: this.camera.position.clone(),
+        yaw: this.yaw,
+        pitch: this.pitch,
+        floor: 'L2',
+        fov: this.targetFov,
+      };
+    }
+    this.hologramFocusMode = true;
+    this.currentFloor = 'L2';
+    this.callbacks.onFloorChange?.('L2');
+    this.callbacks.onHologramFocusChange?.(true);
+    useMezzanineStore.getState().setCameraPreset(preset);
+    const pose = getHologramCameraPose(preset);
+    this.targetFov = preset === 'l2_overview' ? 54 : 46;
+    this.startCameraTransition(pose.pos, pose.lookAt, 0);
+  }
+
+  public focusHologramStation(preset: MezzaninePresetId = 'l2_overview'): void {
+    if (preset === 'l1_videotron') {
+      this.clearHologramFocusState();
+      this.setFloorLevel('L1');
+      return;
+    }
+    if (this.introPlaying) {
+      this.introPlaying = false;
+      this.callbacks.onIntroStateChange(false);
+    }
+    this.clearTourState();
+    this.clearSeatedState();
+    this.clearCameraPovState();
+    this.clearVideotronFocusState();
+
+    if (this.currentFloor !== 'L2') {
+      this.rideElevator('L2', () => this.enterHologramFocusPose(preset));
+      return;
+    }
+    this.elevatorRide = null;
+    this.elevatorCabinY = MEZZANINE_TOP_Y;
+    this.elevatorDoorL1Open = 0;
+    this.elevatorDoorL2Open = 0;
+    this.mezzanineStructure?.setElevatorPose(this.elevatorCabinY, 0, 0);
+    this.enterHologramFocusPose(preset);
+  }
+
+  public exitHologramFocus(): void {
+    if (!this.hologramFocusMode) return;
+    const saved = this.savedPreHologramPose;
+    this.hologramFocusMode = false;
+    this.savedPreHologramPose = null;
+    this.targetFov = saved?.fov ?? 58;
+    this.callbacks.onHologramFocusChange?.(false);
+
+    if (saved) {
+      this.currentFloor = saved.floor;
+      this.callbacks.onFloorChange?.(saved.floor);
+      this.startCameraTransition(
+        { x: saved.pos.x, y: saved.pos.y, z: saved.pos.z },
+        undefined,
+        0.25
+      );
+      this.transitionGoalYaw = saved.yaw;
+      this.transitionGoalPitch = saved.pitch;
+      this.transitionWithLook = true;
+    }
+  }
+
   public focusVideotronScreen(): void {
     if (this.introPlaying) {
       this.introPlaying = false;
@@ -2604,6 +2702,7 @@ export class AirportSceneController {
     this.clearTourState();
     this.clearSeatedState();
     this.clearCameraPovState();
+    this.clearHologramFocusState();
 
     if (this.currentFloor !== 'L2') {
       this.rideElevator('L2', () => this.enterVideotronFocusPose());
@@ -2834,6 +2933,7 @@ export class AirportSceneController {
     this.clearSeatedState();
     this.clearCameraPovState();
     this.clearVideotronFocusState();
+    this.clearHologramFocusState();
 
     // SOP: Crossing between Floor 1 and Floor 2 MUST use the Panoramic Glass Lift
     if (this.currentFloor !== floor) {
@@ -3550,6 +3650,18 @@ export class AirportSceneController {
         });
         return;
       }
+      if (hitObj.userData.isHologramStation) {
+        this.mezzanineStructure?.setLinkHighlight(false);
+        this.callbacks.onHoverTelemetry({
+          systemId: 'sys-fids-pas',
+          isHologramStation: true,
+          hologramTarget: (hitObj.userData.hologramTarget as HoverTelemetryData['hologramTarget']) ?? 'pad',
+          holoSubPartId: hitObj.userData.holoSubPartId as string | undefined,
+          screenX: e.clientX,
+          screenY: e.clientY,
+        });
+        return;
+      }
       this.mezzanineStructure?.setLinkHighlight(false);
       if (hitObj.userData.lightSwitchCircuitId) {
         this.callbacks.onHoverTelemetry({
@@ -3626,7 +3738,12 @@ export class AirportSceneController {
   }
 
   private resolveHoverTarget(hitObj: THREE.Object3D): THREE.Object3D | null {
-    if (hitObj.userData.isElevatorControl || hitObj.userData.isWindowsVideotron || hitObj.userData.isGamingChair) {
+    if (
+      hitObj.userData.isElevatorControl ||
+      hitObj.userData.isWindowsVideotron ||
+      hitObj.userData.isGamingChair ||
+      hitObj.userData.isHologramStation
+    ) {
       return null;
     }
     if (hitObj.userData.lightSwitchCircuitId) {
@@ -3720,6 +3837,36 @@ export class AirportSceneController {
         this.callbacks.onOpenWindowsVideotron?.(target);
         return;
       }
+      if (hitObj.userData.isHologramStation) {
+        const subPartId = hitObj.userData.holoSubPartId as string | undefined;
+        if (subPartId) {
+          useMezzanineStore.getState().selectSubPart(subPartId);
+        }
+        const hTarget = hitObj.userData.hologramTarget as HoverTelemetryData['hologramTarget'];
+        if (
+          (hTarget === 'left_panel' || hTarget === 'right_panel' || hTarget === 'center_panel') &&
+          firstEquipHit.uv &&
+          (this.hologramFocusMode || firstEquipHit.distance < 8.5)
+        ) {
+          this.mezzanineStructure?.evaluateHologramPanelClick(
+            hTarget,
+            firstEquipHit.uv.x,
+            firstEquipHit.uv.y
+          );
+        } else {
+          const preset: MezzaninePresetId =
+            hTarget === 'left_panel'
+              ? 'l2_left_panel'
+              : hTarget === 'right_panel'
+                ? 'l2_right_diagnostics'
+                : hTarget === 'center_panel' || hTarget === 'model'
+                  ? 'l2_center_showcase'
+                  : 'l2_overview';
+          this.focusHologramStation(preset);
+        }
+        this.callbacks.onOpenHologramHud?.();
+        return;
+      }
       if (hitObj.userData.lightSwitchCircuitId) {
         this.callbacks.onToggleLightCircuit?.(hitObj.userData.lightSwitchCircuitId as LightCircuitId);
         return;
@@ -3777,6 +3924,10 @@ export class AirportSceneController {
       this.targetFov = THREE.MathUtils.clamp(this.targetFov + Math.sign(e.deltaY) * 3, 28, 66);
       return;
     }
+    if (this.hologramFocusMode) {
+      this.targetFov = THREE.MathUtils.clamp(this.targetFov + Math.sign(e.deltaY) * 3, 28, 66);
+      return;
+    }
     if (this.seatedChairId !== null) {
       this.standUpFromChair();
       return;
@@ -3795,6 +3946,10 @@ export class AirportSceneController {
 
   private handleKeyDown(e: KeyboardEvent): void {
     if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+    if (e.code === 'KeyZ') {
+      useMezzanineStore.getState().cycleHologramScale();
+      return;
+    }
     if (
       this.tourActive &&
       ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
@@ -3807,6 +3962,13 @@ export class AirportSceneController {
       ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
     ) {
       this.exitVideotronFocus();
+      return;
+    }
+    if (
+      this.hologramFocusMode &&
+      ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Escape'].includes(e.code)
+    ) {
+      this.exitHologramFocus();
       return;
     }
     if (
@@ -4379,6 +4541,11 @@ export class AirportSceneController {
         elapsed,
         this.getVideotronRenderContext()
       );
+    }
+
+    // Live update of Floor 2 3D Hologram Projector Station & 3-Panel Floating HUD
+    if (this.mezzanineStructure && (this.currentFloor === 'L2' || this.camera.position.y > 3.2 || this.camera.position.z > 2)) {
+      this.mezzanineStructure.updateHologram(delta, elapsed);
     }
 
     // Animate live 3D PAS acoustic soundwave rings only for nearby visible speakers

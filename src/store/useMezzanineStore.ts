@@ -39,7 +39,12 @@ export interface MezzanineStoreState {
   mezzanine: {
     equippedDeviceId: string | null;
     selectedCandidateId: string;
+    selectedSubPartId: string | null;
     hologramScale: HologramScale;
+    hologramZoom: number;
+    hologramYawOffset: number;
+    autoRotateHologram: boolean;
+    orbitalRingsVisible: boolean;
     showFloatingPanels: boolean;
     show3DLabels: boolean;
     screenMode: '3d' | 'telemetry';
@@ -71,9 +76,16 @@ export interface MezzanineStoreState {
   setActiveFloor: (floor: MezzanineFloor) => void;
   setCinematicTour: (playing: boolean) => void;
   selectCandidate: (moduleId: string) => void;
+  selectSubPart: (subPartId: string | null) => void;
   equipDevice: (moduleId?: string) => void;
   disconnectDevice: () => void;
+  setHologramScale: (scale: HologramScale) => void;
   cycleHologramScale: () => void;
+  setHologramZoom: (zoom: number) => void;
+  nudgeHologramYaw: (deltaRad: number) => void;
+  resetHologramView: () => void;
+  toggleAutoRotateHologram: () => void;
+  toggleOrbitalRings: () => void;
   toggleFloatingPanels: () => void;
   toggle3DLabels: () => void;
   toggleWallTheme: () => void;
@@ -111,13 +123,18 @@ const DEFAULT_MODULE = MEZZANINE_MODULES[0];
 export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
   camera: {
     activeFloor: 'L1',
-    activePreset: 'l1_videotron',
+    activePreset: 'l2_overview',
     isCinematicTour: true,
   },
   mezzanine: {
     equippedDeviceId: DEFAULT_MODULE.id,
     selectedCandidateId: DEFAULT_MODULE.id,
+    selectedSubPartId: DEFAULT_MODULE.subParts[0]?.id ?? null,
     hologramScale: 1.0,
+    hologramZoom: 1.0,
+    hologramYawOffset: 0,
+    autoRotateHologram: true,
+    orbitalRingsVisible: true,
     showFloatingPanels: true,
     show3DLabels: true,
     screenMode: '3d',
@@ -127,9 +144,9 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     waveformFrequencyHz: DEFAULT_MODULE.frequencyHz,
     voltageReading: DEFAULT_MODULE.nominalVoltageV,
     serialLogs: [
-      makeLog('MEZANINE ELBAN SUPERVISORY OS v2.4 READY', 'ok'),
-      makeLog(`LINKED ${DEFAULT_MODULE.code} (${DEFAULT_MODULE.protocol})`, 'info'),
-      makeLog('Type "help" or run: relay 1 on | adc 0 3.8 | verify | upload', 'info'),
+      makeLog('HOLOGRAM PROJECTOR OS v2.5 · AIRPORT TECH READY', 'ok'),
+      makeLog(`EQUIPPED ${DEFAULT_MODULE.code} (${DEFAULT_MODULE.protocol})`, 'info'),
+      makeLog('CLI: help | equip 1..8 | scale 1.5 | disconnect | relay 1 on | adc 0 24 | verify | upload', 'info'),
     ],
     actuatorActive: false,
     limitSwitchTripped: false,
@@ -142,8 +159,8 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         id: 'init-ok',
         source: 'CISCO',
         severity: 'OK',
-        message_id: 'VLAN 10/20/30 · Link Trunking Normal (L1 ↔ L2)',
-        message_en: 'VLAN 10/20/30 · Link Trunking Normal (L1 ↔ L2)',
+        message_id: 'VLAN 10/20/30 · Sinkronisasi Lantai 1 ↔ Proyektor Mezanin Normal',
+        message_en: 'VLAN 10/20/30 · L1 ↔ Mezzanine Hologram Telemetry Normal',
         ts: nowTimeStr(),
       },
     ],
@@ -186,11 +203,21 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     })),
 
   selectCandidate: (moduleId) => {
-    if (!MEZZANINE_MODULE_MAP[moduleId]) return;
+    const mod = MEZZANINE_MODULE_MAP[moduleId];
+    if (!mod) return;
     set((s) => ({
-      mezzanine: { ...s.mezzanine, selectedCandidateId: moduleId },
+      mezzanine: {
+        ...s.mezzanine,
+        selectedCandidateId: moduleId,
+        selectedSubPartId: mod.subParts[0]?.id ?? null,
+      },
     }));
   },
+
+  selectSubPart: (subPartId) =>
+    set((s) => ({
+      mezzanine: { ...s.mezzanine, selectedSubPartId: subPartId },
+    })),
 
   equipDevice: (moduleId) => {
     const targetId = moduleId ?? get().mezzanine.selectedCandidateId;
@@ -201,6 +228,8 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         ...s.mezzanine,
         selectedCandidateId: mod.id,
         equippedDeviceId: mod.id,
+        selectedSubPartId: mod.subParts[0]?.id ?? null,
+        hologramScale: s.mezzanine.hologramScale === 0 ? 1.0 : s.mezzanine.hologramScale,
       },
       diagnostics: {
         ...s.diagnostics,
@@ -209,7 +238,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         voltageReading: mod.nominalVoltageV,
         serialLogs: [
           ...s.diagnostics.serialLogs.slice(-18),
-          makeLog(`EQUIP > ${mod.code} [${mod.protocol}] CONNECTED`, 'ok'),
+          makeLog(`EQUIP > ${mod.code} [${mod.protocol}] PROJECTED ON PAD`, 'ok'),
         ],
       },
     }));
@@ -217,7 +246,11 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
 
   disconnectDevice: () =>
     set((s) => ({
-      mezzanine: { ...s.mezzanine, equippedDeviceId: null },
+      mezzanine: {
+        ...s.mezzanine,
+        equippedDeviceId: null,
+        selectedSubPartId: null,
+      },
       diagnostics: {
         ...s.diagnostics,
         connectionState: 'DISCONNECTED',
@@ -225,9 +258,14 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         voltageReading: 0,
         serialLogs: [
           ...s.diagnostics.serialLogs.slice(-18),
-          makeLog('DISCONNECT > BUS ISOLATED · NO DEVICE EQUIPPED', 'warn'),
+          makeLog('DISCONNECT > HOLOGRAM PAD IDLE · DIAGNOSTIC BUS ISOLATED', 'warn'),
         ],
       },
+    })),
+
+  setHologramScale: (scale) =>
+    set((s) => ({
+      mezzanine: { ...s.mezzanine, hologramScale: scale },
     })),
 
   cycleHologramScale: () =>
@@ -239,6 +277,45 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         mezzanine: { ...s.mezzanine, hologramScale: next },
       };
     }),
+
+  setHologramZoom: (zoom) =>
+    set((s) => ({
+      mezzanine: {
+        ...s.mezzanine,
+        hologramZoom: Math.max(0.75, Math.min(1.65, Number(zoom.toFixed(2)))),
+      },
+    })),
+
+  nudgeHologramYaw: (deltaRad) =>
+    set((s) => ({
+      mezzanine: {
+        ...s.mezzanine,
+        autoRotateHologram: false,
+        hologramYawOffset: s.mezzanine.hologramYawOffset + deltaRad,
+      },
+    })),
+
+  resetHologramView: () =>
+    set((s) => ({
+      mezzanine: {
+        ...s.mezzanine,
+        hologramScale: 1.0,
+        hologramZoom: 1.0,
+        hologramYawOffset: 0,
+        autoRotateHologram: true,
+        orbitalRingsVisible: true,
+      },
+    })),
+
+  toggleAutoRotateHologram: () =>
+    set((s) => ({
+      mezzanine: { ...s.mezzanine, autoRotateHologram: !s.mezzanine.autoRotateHologram },
+    })),
+
+  toggleOrbitalRings: () =>
+    set((s) => ({
+      mezzanine: { ...s.mezzanine, orbitalRingsVisible: !s.mezzanine.orbitalRingsVisible },
+    })),
 
   toggleFloatingPanels: () =>
     set((s) => ({
@@ -278,8 +355,8 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
             ...s.diagnostics.serialLogs.slice(-18),
             makeLog(
               next
-                ? 'MZ-EQ-01 > ACTUATOR EXTEND · LIMIT SW1 CLOSED'
-                : 'MZ-EQ-01 > ACTUATOR HOME · LIMIT SW1 OPEN',
+                ? 'HOLO-IO > RELAY_CH1=HIGH · PROTEKSI / INTERLOCK AKTIF'
+                : 'HOLO-IO > RELAY_CH1=LOW · INTERLOCK NORMAL (STANDBY)',
               next ? 'ok' : 'info'
             ),
           ],
@@ -299,7 +376,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
           paRoutedZones: next,
           serialLogs: [
             ...s.diagnostics.serialLogs.slice(-18),
-            makeLog(`MZ-EQ-02 > PA ROUTE [${next.join(', ') || 'NONE'}]`, 'info'),
+            makeLog(`PAS-DSP > ROUTE ZONA [${next.join(', ') || 'NONE'}]`, 'info'),
           ],
         },
       };
@@ -317,8 +394,8 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
             ...s.diagnostics.serialLogs.slice(-18),
             makeLog(
               next
-                ? 'MZ-EQ-02 > IP-PBX SIP TRUNK ONLINE (24 EXT)'
-                : 'MZ-EQ-02 > IP-PBX SIP TRUNK FAILOVER / DOWN',
+                ? 'IP-PBX > SIP/E1 TRUNK ONLINE (24 EXT AKTIF)'
+                : 'IP-PBX > SIP TRUNK FAILOVER / ISOLATED',
               next ? 'ok' : 'warn'
             ),
           ],
@@ -331,7 +408,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     if (!cmd) return;
     const lower = cmd.toLowerCase();
     const state = get();
-    const logs = [...state.diagnostics.serialLogs, makeLog(`SERIAL > ${cmd}`, 'cmd')];
+    const logs = [...state.diagnostics.serialLogs, makeLog(`CLI > ${cmd}`, 'cmd')];
 
     if (lower === 'clear' || lower === 'cls') {
       set((s) => ({
@@ -345,14 +422,68 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
 
     if (lower === 'help') {
       logs.push(
-        makeLog('CMDS: relay 1 on | relay 1 off | adc 0 <volt> | verify | upload | ide | alarm | status | clear', 'info')
+        makeLog(
+          'CMDS: equip <1..8> | disconnect | scale <0.5|1|1.5|0> | rings | labels | relay 1 on/off | adc 0 <v> | verify | upload | alarm | status',
+          'info'
+        )
       );
       set((s) => ({ diagnostics: { ...s.diagnostics, serialLogs: logs.slice(-20) } }));
       return;
     }
 
+    if (lower.startsWith('equip')) {
+      const arg = lower.replace('equip', '').trim();
+      const idx = parseInt(arg, 10);
+      const target =
+        Number.isFinite(idx) && idx >= 1 && idx <= MEZZANINE_MODULES.length
+          ? MEZZANINE_MODULES[idx - 1]
+          : MEZZANINE_MODULES.find(
+              (m) =>
+                m.id.toLowerCase().includes(arg) ||
+                m.code.toLowerCase().includes(arg) ||
+                m.name_en.toLowerCase().includes(arg) ||
+                m.name_id.toLowerCase().includes(arg)
+            );
+      if (target) {
+        get().equipDevice(target.id);
+        return;
+      }
+      logs.push(makeLog(`ERR: Perangkat "${arg}" tidak ditemukan. Gunakan equip 1..8.`, 'warn'));
+      set((s) => ({ diagnostics: { ...s.diagnostics, serialLogs: logs.slice(-20) } }));
+      return;
+    }
+
+    if (lower === 'disconnect' || lower === 'unequip') {
+      get().disconnectDevice();
+      return;
+    }
+
+    if (lower.startsWith('scale')) {
+      const val = parseFloat(lower.replace('scale', '').trim());
+      if (val === 0 || val === 0.5 || val === 1 || val === 1.5) {
+        logs.push(makeLog(`HOLO > Skala proyeksi diatur ke ${val === 0 ? 'OFF' : `${val}x`}`, 'ok'));
+        set((s) => ({
+          mezzanine: { ...s.mezzanine, hologramScale: val as HologramScale },
+          diagnostics: { ...s.diagnostics, serialLogs: logs.slice(-20) },
+        }));
+      } else {
+        get().cycleHologramScale();
+      }
+      return;
+    }
+
+    if (lower === 'rings') {
+      get().toggleOrbitalRings();
+      return;
+    }
+
+    if (lower === 'labels') {
+      get().toggle3DLabels();
+      return;
+    }
+
     if (lower === 'relay 1 on' || lower === 'relay on') {
-      logs.push(makeLog('OK: RELAY_CH1=HIGH -> MZ-EQ-01 ACTUATOR ENGAGED (LIMIT SW1=CLOSED)', 'ok'));
+      logs.push(makeLog('OK: RELAY_CH1=HIGH -> INTERLOCK & STATUS AKTIF PADA HOLOGRAM', 'ok'));
       set((s) => ({
         diagnostics: {
           ...s.diagnostics,
@@ -365,7 +496,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     }
 
     if (lower === 'relay 1 off' || lower === 'relay off') {
-      logs.push(makeLog('OK: RELAY_CH1=LOW -> MZ-EQ-01 ACTUATOR RETRACTED', 'info'));
+      logs.push(makeLog('OK: RELAY_CH1=LOW -> INTERLOCK KEMBALI NORMAL', 'info'));
       set((s) => ({
         diagnostics: {
           ...s.diagnostics,
@@ -379,9 +510,9 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
 
     if (lower.startsWith('adc 0')) {
       const val = parseFloat(lower.replace('adc 0', '').trim());
-      const voltage = Number.isFinite(val) ? Math.max(0, Math.min(48, Number(val.toFixed(2)))) : 3.8;
-      const freq = Math.max(4, Math.round(voltage * 6.5));
-      logs.push(makeLog(`ADC0 SAMPLE = ${voltage.toFixed(2)}V · CARRIER=${freq}Hz`, 'ok'));
+      const voltage = Number.isFinite(val) ? Math.max(0, Math.min(48, Number(val.toFixed(2)))) : 24.0;
+      const freq = Math.max(4, Math.round(voltage * 2.2));
+      logs.push(makeLog(`ADC0 TELEMETRY = ${voltage.toFixed(2)}V · CARRIER=${freq}Hz`, 'ok'));
       set((s) => ({
         diagnostics: {
           ...s.diagnostics,
@@ -395,7 +526,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     }
 
     if (lower === 'ide' || lower === 'verify') {
-      logs.push(makeLog('VERIFY > Syntax & CRC-32 check PASSED (0 errors, 14.2 KB)', 'ok'));
+      logs.push(makeLog('VERIFY > Diagnostik modul & CRC-32 telemetry PASSED (0 errors)', 'ok'));
       set((s) => ({
         diagnostics: { ...s.diagnostics, verifyPassed: true, serialLogs: logs.slice(-20) },
       }));
@@ -404,7 +535,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
 
     if (lower === 'upload') {
       const nextVer = state.diagnostics.firmwareVersion === 'v4.2.1-ELBAN' ? 'v4.2.2-ELBAN' : 'v4.2.1-ELBAN';
-      logs.push(makeLog(`FLASH > Writing ${nextVer} @ 115200bps... 100% DONE`, 'ok'));
+      logs.push(makeLog(`FLASH > Flashing ${nextVer} ke modul hologram... 100% DONE`, 'ok'));
       set((s) => ({
         diagnostics: {
           ...s.diagnostics,
@@ -426,7 +557,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     }
 
     if (lower === 'alarm') {
-      logs.push(makeLog('ALERT > TEST ALARM INJECTED TO MZ-EQ-04 VMS', 'warn'));
+      logs.push(makeLog('ALERT > TEST ALARM DIINJEKSI KE PROYEKTOR HOLOGRAM', 'warn'));
       set((s) => ({
         diagnostics: {
           ...s.diagnostics,
@@ -435,8 +566,8 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
               id: `cli-${Date.now()}`,
               source: 'MCFA',
               severity: 'ALARM',
-              message_id: 'CLI Test: Simulasi Trigger Fire Loop L1 ↔ L2',
-              message_en: 'CLI Test: Fire Loop Interlock Trigger L1 ↔ L2',
+              message_id: 'CLI Test: Simulasi Trigger Alarm Sistem Bandara L1 ↔ L2',
+              message_en: 'CLI Test: Airport System Alarm Interlock Trigger L1 ↔ L2',
               ts: nowTimeStr(),
             },
             ...s.diagnostics.floor1Alerts.slice(0, 4),
@@ -450,10 +581,10 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
     if (lower === 'status') {
       const eq = state.mezzanine.equippedDeviceId
         ? MEZZANINE_MODULE_MAP[state.mezzanine.equippedDeviceId]?.code
-        : 'NONE';
+        : 'IDLE';
       logs.push(
         makeLog(
-          `STATUS: EQUIP=${eq} · V=${state.diagnostics.voltageReading}V · F=${state.diagnostics.waveformFrequencyHz}Hz · FW=${state.diagnostics.firmwareVersion}`,
+          `STATUS: EQUIP=${eq} · SCALE=${state.mezzanine.hologramScale}x · V=${state.diagnostics.voltageReading}V · F=${state.diagnostics.waveformFrequencyHz}Hz`,
           'info'
         )
       );
@@ -486,7 +617,7 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
         ],
         serialLogs: [
           ...s.diagnostics.serialLogs.slice(-18),
-          makeLog(`L1 SYNC [${source}] ${severity}: ${message_en}`, severity === 'ALARM' ? 'warn' : 'info'),
+          makeLog(`SYNC [${source}] ${severity}: ${message_en}`, severity === 'ALARM' ? 'warn' : 'info'),
         ],
       },
     })),
@@ -501,14 +632,14 @@ export const useMezzanineStore = create<MezzanineStoreState>((set, get) => ({
             id: `clear-${Date.now()}`,
             source: 'CISCO',
             severity: 'OK',
-            message_id: 'Seluruh sistem Lantai 1 & Lantai 2 nominal (Normal)',
-            message_en: 'All Floor 1 & Floor 2 telemetry systems nominal',
+            message_id: 'Seluruh peralatan Airport Technology dalam status nominal (Normal)',
+            message_en: 'All Airport Technology equipment telemetry nominal',
             ts: nowTimeStr(),
           },
         ],
         serialLogs: [
           ...s.diagnostics.serialLogs.slice(-18),
-          makeLog('VMS > All Floor 1 alarms acknowledged & reset', 'ok'),
+          makeLog('DIAG > Seluruh alarm L1/L2 direset ke status NORMAL', 'ok'),
         ],
       },
     })),

@@ -918,8 +918,8 @@ export class WindowsVideotronRenderer {
             ]
           : [
               { title: '1. Pantau POV Milestone', sub: 'Luar & Dalam Gedung', col: '#38bdf8' },
-              { title: '2. Cek Peta Nusantara', sub: '16 Bandara Hub Terhubung', col: '#34d399' },
-              { title: '3. Sinkron Laptop Mezanin', sub: 'HDMI Extended Mode', col: '#facc15' },
+              { title: '2. Cek Peta Nusantara', sub: '298 Bandara Terkoneksi', col: '#34d399' },
+              { title: '3. Sinkron Laptop Mezanin', sub: 'HDMI-1 Mirror ke Videotron', col: '#facc15' },
               { title: '4. Evaluasi TOC Lantai 1', sub: 'Logbook & Uji Kompetensi', col: '#a78bfa' },
             ];
 

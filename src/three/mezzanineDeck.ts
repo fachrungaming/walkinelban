@@ -295,7 +295,7 @@ function buildComponent3DMesh(
         metalness: 0.85,
       });
 
-  if (kind === 'xray_array') {
+  if (kind === 'xray_scanner') {
     const pcb = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.28), coreMat);
     const armV = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.32, 0.24), coreMat);
     armV.position.set(-0.2, 0.16, 0);
@@ -305,7 +305,7 @@ function buildComponent3DMesh(
       diode.position.set(i * 0.055 + 0.04, 0.04, 0);
       grp.add(diode);
     }
-  } else if (kind === 'wtmd_coil') {
+  } else if (kind === 'wtmd_hhmd') {
     for (let side of [-0.18, 0.18]) {
       const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 0.22), coreMat);
       panel.position.set(side, 0, 0);
@@ -317,7 +317,7 @@ function buildComponent3DMesh(
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.18), metalMat);
     bridge.position.y = 0.22;
     grp.add(bridge);
-  } else if (kind === 'acs_board') {
+  } else if (kind === 'pabx_ippbx') {
     const board = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.04), coreMat);
     const chip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.03), wireOrDetailMat);
     chip.position.set(0, 0.02, 0.03);
@@ -325,7 +325,7 @@ function buildComponent3DMesh(
     rfid.rotation.x = Math.PI / 2;
     rfid.position.set(-0.13, -0.06, 0.03);
     grp.add(board, chip, rfid);
-  } else if (kind === 'mcfa_loop') {
+  } else if (kind === 'ups_power') {
     const card = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.3, 0.035), coreMat);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.016, 8, 24), wireOrDetailMat);
     ring.position.set(0, 0.02, 0.03);
@@ -334,7 +334,7 @@ function buildComponent3DMesh(
     const relayB = relayA.clone();
     relayB.position.x = 0.14;
     grp.add(card, ring, relayA, relayB);
-  } else if (kind === 'pas_dsp') {
+  } else if (kind === 'pas_system') {
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 0.28), coreMat);
     const grille = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.07, 0.02), wireOrDetailMat);
     grille.position.set(0, 0, 0.15);
@@ -342,14 +342,14 @@ function buildComponent3DMesh(
     cone.rotation.x = Math.PI / 2;
     cone.position.set(0, 0.14, 0);
     grp.add(chassis, grille, cone);
-  } else if (kind === 'fids_clock') {
+  } else if (kind === 'fids_telemetry') {
     const clockFace = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.06, 24), coreMat);
     clockFace.rotation.x = Math.PI / 2;
     const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.02, 10, 24), wireOrDetailMat);
     const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.18, 8), metalMat);
     ant.position.set(0, 0.24, 0);
     grp.add(clockFace, bezel, ant);
-  } else if (kind === 'cisco_switch') {
+  } else if (kind === 'switch_server') {
     const blade = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.11, 0.32), coreMat);
     grp.add(blade);
     for (let i = -3; i <= 3; i++) {

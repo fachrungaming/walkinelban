@@ -61,6 +61,8 @@ interface WindowsVideotronModalProps {
   switchesOnCount?: number;
   consoleSource?: HoverTelemetryData['consoleTarget'];
   active3DCamId?: string | null;
+  displayMode?: 'side' | 'full';
+  onChangeDisplayMode?: (mode: 'side' | 'full') => void;
   onJumpToCameraPov?: (camId: string) => void;
   onClose: () => void;
 }
@@ -134,9 +136,12 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
   switchesOnCount = 5,
   consoleSource = 'main-laptop',
   active3DCamId = null,
+  displayMode = 'full',
+  onChangeDisplayMode,
   onJumpToCameraPov,
   onClose,
 }) => {
+  const isSide = displayMode === 'side';
   const milestoneRenderCtx: MilestoneRenderContext = useMemo(
     () => ({
       isNight: timeOfDay === 'night',
@@ -510,27 +515,6 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
     const canGoBack = chromeHistoryIdx > 0;
     const canGoForward = chromeHistoryIdx < chromeHistory.length - 1;
     const isGoogleTab = state.chromeTab === 'google';
-
-    const iframeSrc = (() => {
-      if (state.chromeQuery.trim()) {
-        return `https://www.google.com/search?igu=1&q=${encodeURIComponent(state.chromeQuery.trim())}`;
-      }
-      const raw = state.chromeUrl || 'https://www.google.com/';
-      try {
-        const u = new URL(raw);
-        if (u.hostname === 'www.google.com' || u.hostname === 'google.com') {
-          if (u.pathname === '/' || u.pathname === '/webhp') {
-            return 'https://www.google.com/webhp?igu=1';
-          }
-          u.searchParams.set('igu', '1');
-          return u.toString();
-        }
-        return raw;
-      } catch {
-        return 'https://www.google.com/webhp?igu=1';
-      }
-    })();
-
     const isStarred = Boolean(bookmarkedUrls[resolvedChromeUrl]);
 
     const pasLabel = pasActive
@@ -571,11 +555,11 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
               },
             ]
           : [
-              { title: '1. Pantau POV Milestone', sub: 'Kamera Luar & Dalam Gedung', border: 'border-l-sky-400' },
-              { title: '2. Cek Peta Nusantara', sub: '16 Bandara Hub Terhubung', border: 'border-l-emerald-400' },
-              { title: '3. Sinkron Laptop Mezanin', sub: 'HDMI-1 Mirror ke Videotron', border: 'border-l-amber-400' },
-              { title: '4. Evaluasi TOC Lantai 1', sub: 'Logbook & Uji Kompetensi', border: 'border-l-violet-400' },
-            ];
+            { title: '1. Pantau POV Milestone', sub: 'Luar & Dalam Gedung', border: 'border-l-sky-400' },
+            { title: '2. Cek Peta Nusantara', sub: '298 Bandara Terkoneksi', border: 'border-l-emerald-400' },
+            { title: '3. Sinkron Laptop Mezanin', sub: 'HDMI-1 Mirror ke Videotron', border: 'border-l-amber-400' },
+            { title: '4. Evaluasi TOC Lantai 1', sub: 'Logbook & Uji Kompetensi', border: 'border-l-violet-400' },
+          ];
 
     return (
       <div className="flex flex-col h-full bg-[#202124] text-slate-100 text-xs">
@@ -813,18 +797,264 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
           ))}
         </div>
 
-        {/* Viewport Body: Real https://www.google.com/ vs Internal ELBAN Portal Tabs */}
+        {/* Viewport Body: Live Synchronized Google Search / SERP matching 3D Videotron */}
         {isGoogleTab ? (
-          <div className="relative flex-1 bg-white flex flex-col min-h-0">
-            <iframe
-              key={`${chromeReloadTick}|${iframeSrc}`}
-              src={iframeSrc}
-              title="Google Chrome — https://www.google.com/"
-              className={`w-full h-full border-0 bg-white flex-1 ${
-                dragState ? 'pointer-events-none' : ''
-              }`}
-              referrerPolicy="no-referrer-when-downgrade"
-            />
+          <div className="relative flex-1 bg-white text-[#202124] flex flex-col min-h-0 overflow-hidden">
+            {state.chromeQuery.trim() ? (
+              <div className="flex-1 flex flex-col min-h-0 overflow-y-auto elban-scroll">
+                {/* Google SERP Header matching Videotron drawChromeApp */}
+                <div className="bg-[#f8f9fa] border-b border-[#e0e0e0] px-3 py-2.5 shrink-0">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyChromeEntry({
+                          tab: 'google',
+                          query: '',
+                          url: 'https://www.google.com/',
+                        })
+                      }
+                      title="Google Home"
+                      className="font-extrabold text-lg tracking-tight shrink-0 cursor-pointer select-none"
+                    >
+                      <span className="text-[#4285f4]">G</span>
+                      <span className="text-[#ea4335]">o</span>
+                      <span className="text-[#fbbc05]">o</span>
+                      <span className="text-[#4285f4]">g</span>
+                      <span className="text-[#34a853]">l</span>
+                      <span className="text-[#ea4335]">e</span>
+                    </button>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        navigateChrome(state.chromeQuery);
+                      }}
+                      className="flex-1 flex items-center gap-1.5 bg-white border border-[#dadce0] focus-within:border-[#4285f4] rounded-full px-3 py-1 shadow-xs min-w-0"
+                    >
+                      <input
+                        type="text"
+                        value={state.chromeQuery}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          onChangeState((prev) => ({
+                            ...prev,
+                            activeApp: 'chrome',
+                            chromeTab: 'google',
+                            chromeQuery: val,
+                            chromeUrl: val.trim()
+                              ? `https://www.google.com/search?q=${encodeURIComponent(val.trim())}`
+                              : 'https://www.google.com/',
+                          }));
+                        }}
+                        aria-label="Google Search Query"
+                        className="flex-1 bg-transparent text-[#202124] text-xs outline-none min-w-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          applyChromeEntry({
+                            tab: 'google',
+                            query: '',
+                            url: 'https://www.google.com/',
+                          })
+                        }
+                        title={lang === 'id' ? 'Bersihkan pencarian' : 'Clear search'}
+                        className="text-[#70757a] hover:text-[#202124] cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="submit"
+                        title={lang === 'id' ? 'Telusuri' : 'Search'}
+                        className="text-[#4285f4] hover:text-[#1a73e8] cursor-pointer shrink-0"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  </div>
+                  <div className="flex items-center gap-4 mt-2 pl-1 text-[11px] font-semibold text-[#5f6368] overflow-x-auto">
+                    <span className="text-[#1a73e8] border-b-2 border-[#1a73e8] pb-0.5 shrink-0">
+                      Semua
+                    </span>
+                    <span className="shrink-0">Gambar</span>
+                    <span className="shrink-0">Berita</span>
+                    <button
+                      type="button"
+                      onClick={() => focusWindow('map')}
+                      className="hover:text-[#1a73e8] cursor-pointer shrink-0"
+                    >
+                      Maps
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => focusWindow('milestone')}
+                      className="hover:text-[#1a73e8] cursor-pointer shrink-0"
+                    >
+                      Video
+                    </button>
+                  </div>
+                </div>
+
+                {/* Synchronized Search Results */}
+                <div key={chromeReloadTick} className="p-3.5 space-y-3.5 flex-1">
+                  <div>
+                    <div className="font-mono-tech text-[10.5px] text-[#202124] truncate">
+                      https://www.google.com/search?q={encodeURIComponent(state.chromeQuery.trim())}
+                    </div>
+                    <a
+                      href={`https://www.google.com/search?q=${encodeURIComponent(state.chromeQuery.trim())}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-sm font-bold text-[#1a0dab] hover:underline mt-0.5"
+                    >
+                      <span>{state.chromeQuery.trim()} — Penelusuran Google Terhubung</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                    <p className="text-[11.5px] text-[#4d5156] mt-0.5 leading-snug">
+                      Hasil penelusuran web langsung melalui Google Chrome pada Workstation Mezanin U.
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="font-mono-tech text-[10.5px] text-[#202124] truncate">
+                      https://airport.id › bandara-sultan-hasanuddin
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyChromeEntry({
+                          tab: 'portal',
+                          query: '',
+                          url: 'https://elban.upg-airport.internal/portal',
+                        })
+                      }
+                      className="text-left text-sm font-bold text-[#1a0dab] hover:underline cursor-pointer mt-0.5"
+                    >
+                      Sistem Elektronika Bandara (ELBAN) &amp; Navigasi Terpadu
+                    </button>
+                    <p className="text-[11.5px] text-[#4d5156] mt-0.5 leading-snug">
+                      Informasi operasional FIDS, BIDS, PAS, X-Ray SCP, CCTV &amp; PIDS terintegrasi.
+                    </p>
+                  </div>
+
+                  {(() => {
+                    const q = state.chromeQuery.trim().toLowerCase();
+                    const matchedAirport =
+                      INDONESIA_AIRPORTS.find(
+                        (ap) =>
+                          ap.iata.toLowerCase().includes(q) ||
+                          ap.city.toLowerCase().includes(q) ||
+                          ap.name.toLowerCase().includes(q)
+                      ) ?? selectedAirport;
+                    return (
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-mono-tech text-slate-500">
+                            ELBAN NUSANTARA · {matchedAirport.iata} ({matchedAirport.city})
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 truncate">
+                            {matchedAirport.name} · {matchedAirport.dailyFlights} flt/hr
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onChangeState((prev) => ({
+                              ...prev,
+                              activeApp: 'map',
+                              selectedAirportIata: matchedAirport.iata,
+                            }));
+                          }}
+                          className="px-2 py-1 rounded bg-[#1a73e8] hover:bg-[#1557b0] text-white text-[10.5px] font-semibold shrink-0 cursor-pointer"
+                        >
+                          {lang === 'id' ? 'Lihat di Peta' : 'Open Map'}
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            ) : (
+              <div
+                key={chromeReloadTick}
+                className="flex-1 flex flex-col justify-between min-h-0 overflow-y-auto elban-scroll"
+              >
+                <div className="flex-1 flex flex-col items-center justify-center px-4 py-5">
+                  <div className="font-extrabold text-4xl sm:text-[44px] tracking-tight leading-none mb-4 select-none">
+                    <span className="text-[#4285f4]">G</span>
+                    <span className="text-[#ea4335]">o</span>
+                    <span className="text-[#fbbc05]">o</span>
+                    <span className="text-[#4285f4]">g</span>
+                    <span className="text-[#34a853]">l</span>
+                    <span className="text-[#ea4335]">e</span>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      navigateChrome(state.chromeQuery || 'Bandara Sultan Hasanuddin UPG');
+                    }}
+                    className="w-full max-w-[440px]"
+                  >
+                    <div className="flex items-center gap-2 bg-white border border-[#dfe1e5] hover:shadow-md focus-within:shadow-md focus-within:border-[#4285f4] rounded-full px-3.5 py-2 transition-shadow">
+                      <Search className="w-4 h-4 text-[#9aa0a6] shrink-0" />
+                      <input
+                        type="text"
+                        value={state.chromeQuery}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          onChangeState((prev) => ({
+                            ...prev,
+                            activeApp: 'chrome',
+                            chromeTab: 'google',
+                            chromeQuery: val,
+                            chromeUrl: val.trim()
+                              ? `https://www.google.com/search?q=${encodeURIComponent(val.trim())}`
+                              : 'https://www.google.com/',
+                          }));
+                        }}
+                        placeholder={
+                          lang === 'id'
+                            ? 'Telusuri Google atau ketik URL...'
+                            : 'Search Google or type a URL...'
+                        }
+                        aria-label="Google Search Input"
+                        className="flex-1 bg-transparent text-[#202124] placeholder-[#9aa0a6] text-xs outline-none min-w-0"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                      <button
+                        type="submit"
+                        className="px-3.5 py-1.5 rounded bg-[#f8f9fa] hover:border-[#dadce0] border border-transparent text-[#3c4043] text-[11.5px] font-medium cursor-pointer"
+                      >
+                        Penelusuran Google
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigateChrome('Bandara Sultan Hasanuddin UPG')}
+                        className="px-3.5 py-1.5 rounded bg-[#f8f9fa] hover:border-[#dadce0] border border-transparent text-[#3c4043] text-[11.5px] font-medium cursor-pointer"
+                      >
+                        Saya Lagi Beruntung
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                <div className="bg-[#f2f2f2] border-t border-[#e4e4e4] px-3 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[#70757a] shrink-0">
+                  <span>Indonesia · https://www.google.com/</span>
+                  <a
+                    href={resolvedChromeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#1a73e8] hover:underline font-medium"
+                  >
+                    <span>{lang === 'id' ? 'Buka Google Asli' : 'Open Real Google'}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex-1 p-3 overflow-y-auto elban-scroll bg-[#0b1324]">
@@ -889,8 +1119,8 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
             <Video className="w-3.5 h-3.5" />
             <span>
               {lang === 'id'
-                ? 'MILESTONE XPROTECT · 8/8 KAMERA LIVE'
-                : 'MILESTONE XPROTECT · 8/8 LIVE CAMERAS'}
+                ? 'MILESTONE · 8/8 LIVE'
+                : 'MILESTONE · 8/8 LIVE'}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1">
@@ -1086,10 +1316,16 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
             visibleMilestoneCams.length === 1
               ? 'grid-cols-1'
               : visibleMilestoneCams.length === 2
-                ? 'grid-cols-1 sm:grid-cols-2'
+                ? isSide
+                  ? 'grid-cols-1'
+                  : 'grid-cols-1 sm:grid-cols-2'
                 : visibleMilestoneCams.length === 3
-                  ? 'grid-cols-1 sm:grid-cols-3'
-                  : 'grid-cols-2 lg:grid-cols-4'
+                  ? isSide
+                    ? 'grid-cols-2'
+                    : 'grid-cols-1 sm:grid-cols-3'
+                  : isSide
+                    ? 'grid-cols-2'
+                    : 'grid-cols-2 lg:grid-cols-4'
           }`}
         >
           {visibleMilestoneCams.map((cam) => {
@@ -1140,7 +1376,9 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
                       ? 'Klik untuk perbesar POV & PTZ kamera ini'
                       : 'Click to solo & PTZ this camera POV'
                 }
-                className={`group relative w-full h-full min-h-[100px] bg-slate-950 rounded overflow-hidden cursor-pointer text-left border transition-colors ${
+                className={`group relative w-full h-full ${
+                  isSide ? 'min-h-[84px]' : 'min-h-[100px]'
+                } bg-slate-950 rounded overflow-hidden cursor-pointer text-left border transition-colors ${
                   isSynced3D
                     ? 'border-[#FFDB00] ring-1 ring-[#FFDB00]/60'
                     : 'border-slate-700/80 hover:border-sky-400'
@@ -1318,9 +1556,17 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
           </div>
         </div>
 
-        <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        <div
+          className={
+            isSide
+              ? 'relative flex-1 flex flex-col min-h-0 overflow-hidden'
+              : 'relative flex-1 flex min-h-0 overflow-hidden'
+          }
+        >
           <div
-            className="relative flex-1 overflow-hidden cursor-grab active:cursor-grabbing select-none bg-[radial-gradient(ellipse_at_50%_48%,rgba(14,74,110,0.38)_0%,rgba(4,17,30,0.98)_74%)]"
+            className={`relative ${
+              isSide ? (mapDrawerOpen ? 'h-56 shrink-0' : 'flex-1') : 'flex-1'
+            } overflow-hidden cursor-grab active:cursor-grabbing select-none bg-[radial-gradient(ellipse_at_50%_48%,rgba(14,74,110,0.38)_0%,rgba(4,17,30,0.98)_74%)]`}
             onPointerDown={(e) => {
               if ((e.target as HTMLElement).closest('button')) return;
               setMapDrag({
@@ -1609,6 +1855,7 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
             </svg>
 
             {/* Top-Right Reference Widget: SEBARAN BANDARA REGIONAL + Mini Radar */}
+            {!isSide && (
             <div className="hidden md:flex flex-col gap-1.5 absolute top-2 right-2 w-48 bg-[#051829]/88 border border-cyan-400/45 rounded-lg p-2 pointer-events-auto">
               <div className="font-mono-tech text-[9.5px] font-bold text-cyan-300 tracking-wider border-b border-cyan-500/25 pb-1">
                 SEBARAN BANDARA REGIONAL
@@ -1663,8 +1910,10 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
                 </svg>
               </div>
             </div>
+            )}
 
             {/* Bottom-Left Reference Widget: AKTIVITAS PENERBANGAN + TOTAL FLIGHTS */}
+            {!isSide && (
             <div className="hidden sm:flex flex-col gap-1 absolute bottom-2 left-2 w-44 bg-[#051829]/88 border border-cyan-400/45 rounded-lg p-2 pointer-events-none">
               <div className="font-mono-tech text-[9px] font-bold text-cyan-300 leading-tight">
                 AKTIVITAS PENERBANGAN
@@ -1704,8 +1953,10 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Bottom-Center Reference Widget: REAL-TIME AIR TRAFFIC STREAM + Selected Hub */}
+            {!isSide && (
             <div className="hidden lg:flex items-center gap-2.5 absolute bottom-2 left-48 right-60 bg-[#051829]/88 border border-cyan-400/45 rounded-lg px-2.5 py-1.5">
               <div className="shrink-0">
                 <div className="font-mono-tech text-[8.5px] font-bold text-cyan-300">
@@ -1736,9 +1987,10 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Bottom-Right Reference Widget: Interactive LEGENDA PENANDA */}
-            <div className="absolute bottom-2 right-2 bg-[#051829]/90 border border-cyan-400/45 rounded-lg p-2 flex flex-col gap-1 max-w-[228px]">
+            <div className={`absolute bottom-2 right-2 bg-[#051829]/90 border border-cyan-400/45 rounded-lg p-2 flex flex-col gap-1 ${isSide ? 'max-w-[165px]' : 'max-w-[228px]'}`}>
               <div className="font-mono-tech text-[9px] font-bold text-cyan-300 tracking-wider border-b border-cyan-500/25 pb-0.5 flex items-center justify-between gap-2">
                 <span>LEGENDA PENANDA</span>
                 {state.mapCategoryFilter !== 'ALL' && (
@@ -1824,7 +2076,13 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
 
           {/* Interactive Airport Telemetry Drawer */}
           {mapDrawerOpen && (
-            <div className="w-56 sm:w-64 shrink-0 bg-[#051829] border-l border-cyan-400/35 p-2.5 flex flex-col gap-2 overflow-y-auto elban-scroll text-xs">
+            <div
+              className={
+                isSide
+                  ? 'w-full flex-1 bg-[#051829] border-t border-cyan-400/35 p-2.5 flex flex-col gap-2 overflow-y-auto elban-scroll text-xs'
+                  : 'w-56 sm:w-64 shrink-0 bg-[#051829] border-l border-cyan-400/35 p-2.5 flex flex-col gap-2 overflow-y-auto elban-scroll text-xs'
+              }
+            >
               <div className="flex items-start justify-between gap-1">
                 <div>
                   <div className="flex items-center gap-1.5">
@@ -1922,6 +2180,15 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
             </div>
           )}
         </div>
+        {isSide && (
+          <div className="px-2.5 py-1 bg-[#051829] border-t border-cyan-400/35 flex items-center justify-between gap-2 font-mono-tech text-[9.5px] shrink-0">
+            <span className="text-cyan-300 font-bold shrink-0">TOTAL FLIGHTS 45,313</span>
+            <span className="text-[#FFDB00] font-bold truncate">
+              {selectedAirport.iata} · {selectedAirport.city}
+            </span>
+            <span className="text-emerald-400 shrink-0">{selectedAirport.dailyFlights} flt/hr</span>
+          </div>
+        )}
       </div>
     );
   };
@@ -2084,6 +2351,415 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
           ? 'ASUS TUF Gaming A15 (Windows 11) ⇄ Videotron Dinding Belakang'
           : 'ASUS TUF Gaming A15 (Windows 11) ⇄ Back-Wall Videotron';
 
+  const compactSourceLabel =
+    consoleSource === 'left-laptop'
+      ? lang === 'id'
+        ? 'Laptop Kiri · Telemetri L1'
+        : 'Left Laptop · L1 Telemetry'
+      : consoleSource === 'right-laptop'
+        ? lang === 'id'
+          ? 'Laptop Kanan · Diagnostik & Peta'
+          : 'Right Laptop · Diagnostics & Map'
+        : lang === 'id'
+          ? 'Layar Laptop ⇄ Videotron 3D'
+          : 'Laptop Screen ⇄ 3D Videotron';
+
+  const chromeWindowTitle =
+    state.chromeTab === 'google'
+      ? state.chromeQuery.trim()
+        ? `${state.chromeQuery.trim()} - Penelusuran Google — Google Chrome`
+        : 'Google — Google Chrome'
+      : 'Google Chrome — Portal Operasional Bandara ELBAN UPG';
+  const milestoneWindowTitle =
+    'Milestone XProtect Smart Client — Live POV Luar & Dalam Gedung';
+  const mapWindowTitle =
+    'Peta Bandara Indonesia — Sebaran Titik Bandara Nusantara';
+
+  if (isSide) {
+    const activeAppBody =
+      state.activeApp === 'milestone'
+        ? renderMilestoneContent()
+        : state.activeApp === 'map'
+          ? renderMapContent()
+          : renderWindowChromeContent();
+
+    const activeWindowRect = state.windows[state.activeApp];
+    const activeWindowHidden = !activeWindowRect.open || activeWindowRect.minimized;
+    const activeWindowTitle =
+      state.activeApp === 'milestone'
+        ? milestoneWindowTitle
+        : state.activeApp === 'map'
+          ? mapWindowTitle
+          : chromeWindowTitle;
+    const activeWindowDot =
+      state.activeApp === 'milestone'
+        ? 'bg-sky-400'
+        : state.activeApp === 'map'
+          ? 'bg-emerald-400'
+          : 'bg-amber-400';
+
+    const showDesktopMap = state.layoutPreset === 'overview' || state.layoutPreset === 'pip';
+
+    const miniTileSummary: Record<WindowsAppId, { label: string; sub: string; dot: string }> = {
+      milestone: {
+        label: 'Milestone POV',
+        sub: state.milestoneSoloCamId ? state.milestoneSoloCamId.replace('cam-', '').toUpperCase() : '8/8 LIVE',
+        dot: 'bg-sky-400',
+      },
+      chrome: {
+        label: 'Google Chrome',
+        sub:
+          state.chromeTab === 'google'
+            ? state.chromeQuery.trim() || 'google.com'
+            : state.chromeTab === 'portal'
+              ? 'Portal ELBAN'
+              : state.chromeTab === 'telemetry'
+                ? 'Status L1'
+                : 'SOP Mezanin',
+        dot: 'bg-amber-400',
+      },
+      map: {
+        label: 'Peta Indonesia',
+        sub: `${selectedAirport.iata} · 298 Hub`,
+        dot: 'bg-emerald-400',
+      },
+    };
+
+    const renderMiniTile = (appId: WindowsAppId, className = '') => {
+      const w = state.windows[appId];
+      const focused = state.activeApp === appId && w.open && !w.minimized;
+      const meta = miniTileSummary[appId];
+      return (
+        <button
+          key={appId}
+          type="button"
+          onClick={() => focusWindow(appId)}
+          className={`rounded border px-2 py-1 text-left cursor-pointer transition-colors flex flex-col justify-between min-w-0 ${
+            !w.open || w.minimized
+              ? 'bg-slate-900/50 border-slate-700/60 opacity-55 hover:opacity-90'
+              : focused
+                ? 'bg-[#1e293b] border-sky-400 ring-1 ring-sky-400/50'
+                : 'bg-[#131d31] border-slate-700 hover:border-slate-500'
+          } ${className}`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dot}`} />
+            <span className="text-[10.5px] font-bold text-slate-100 truncate">{meta.label}</span>
+          </div>
+          <div className="font-mono-tech text-[9.5px] text-slate-400 truncate mt-0.5">
+            {!w.open ? 'Ditutup' : w.minimized ? 'Minimized' : meta.sub}
+          </div>
+        </button>
+      );
+    };
+
+    return (
+      <div className="fixed top-[68px] right-3 bottom-4 z-35 w-[min(470px,calc(100vw-1.5rem))] bg-[#1a1d24]/98 border border-[#FFDB00]/55 rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#F5F3EE]">
+        {/* Synchronized Laptop ⇄ Videotron Header */}
+        <div className="px-3 py-2 bg-[#242832] border-b border-slate-700 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-400/40 flex items-center justify-center text-sky-400 shrink-0">
+              <Laptop className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">
+                {compactSourceLabel} · WINDOWS 11 PRO
+              </div>
+              <div
+                className={`font-mono-tech text-[10px] truncate ${
+                  state.hdmiConnected ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {state.hdmiConnected
+                  ? `HDMI-1 SINKRON · ${switchesOnCount}/5 SAKLAR ON · ${timeOfDay === 'night' ? 'MODE MALAM' : 'MODE SIANG'}`
+                  : lang === 'id'
+                    ? 'HDMI-1 PUTUS · VIDEOTRON 3D NO SIGNAL'
+                    : 'HDMI-1 OFFLINE · 3D VIDEOTRON NO SIGNAL'}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeState((prev) => ({ ...prev, hdmiConnected: !prev.hdmiConnected }))
+              }
+              className={`px-2 py-1 rounded-md text-[10px] font-mono-tech font-bold flex items-center gap-1 cursor-pointer border transition-colors ${
+                state.hdmiConnected
+                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50 text-emerald-300'
+                  : 'bg-rose-500/20 hover:bg-rose-500/30 border-rose-400/60 text-rose-300'
+              }`}
+              title={
+                lang === 'id'
+                  ? 'Putuskan atau sambungkan ulang kabel HDMI-1 ke Videotron 3D'
+                  : 'Toggle HDMI-1 cable to 3D Videotron'
+              }
+            >
+              <Cable className="w-3 h-3" />
+              <span>{state.hdmiConnected ? 'HDMI ON' : 'HDMI OFF'}</span>
+            </button>
+
+            {onChangeDisplayMode && (
+              <button
+                type="button"
+                onClick={() => onChangeDisplayMode('full')}
+                className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition-colors"
+                title={lang === 'id' ? 'Perbesar Desktop Penuh' : 'Expand Full Desktop'}
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-md bg-slate-800 hover:bg-red-600 text-slate-200 hover:text-white cursor-pointer transition-colors"
+              title={lang === 'id' ? 'Tutup Panel Layar' : 'Close Screen Panel'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Synchronized Layout Presets & Multi-Window Videotron Mirror Strip */}
+        <div className="px-2.5 py-1.5 bg-[#0b1933] border-b border-slate-700/80 flex flex-col gap-1.5">
+          <div className="flex items-center gap-1 overflow-x-auto elban-scroll">
+            <span className="font-mono-tech text-[10px] text-sky-300 shrink-0 mr-0.5">
+              {lang === 'id' ? 'Layout:' : 'Layout:'}
+            </span>
+            {(
+              [
+                { id: 'overview', label: '3-Grid', icon: <LayoutGrid className="w-3 h-3" /> },
+                { id: 'focus-chrome', label: 'Chrome', icon: <Globe className="w-3 h-3" /> },
+                { id: 'focus-milestone', label: 'Milestone', icon: <Camera className="w-3 h-3" /> },
+                { id: 'focus-map', label: lang === 'id' ? 'Peta' : 'Map', icon: <MapPin className="w-3 h-3" /> },
+                { id: 'pip', label: 'PiP', icon: <PictureInPicture2 className="w-3 h-3" /> },
+              ] as Array<{ id: WindowsLayoutPreset; label: string; icon: React.ReactNode }>
+            ).map((btn) => {
+              const active = state.layoutPreset === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => applyPreset(btn.id)}
+                  className={`px-2 py-1 rounded text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#FFDB00] text-[#1f242d] font-bold'
+                      : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {btn.icon}
+                  <span>{btn.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showDesktopMap && (
+            <div className="rounded-lg border border-sky-500/25 bg-[#071630] p-1.5">
+              <div className="flex items-center justify-between font-mono-tech text-[9.5px] text-sky-200/80 mb-1 px-0.5">
+                <span>
+                  {state.layoutPreset === 'pip'
+                    ? 'TATA LETAK VIDEOTRON · MODE PiP (PETA + MILESTONE)'
+                    : 'TATA LETAK VIDEOTRON · 3 JENDELA AKTIF'}
+                </span>
+                <span className="text-slate-400">Klik jendela untuk edit</span>
+              </div>
+              {state.layoutPreset === 'overview' ? (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex flex-col gap-1">
+                    {renderMiniTile('milestone')}
+                    {renderMiniTile('chrome')}
+                  </div>
+                  {renderMiniTile('map', 'h-full')}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {renderMiniTile('map', 'col-span-2')}
+                  {renderMiniTile('milestone')}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Synchronized Windows 11 Window Frame & Editable Body */}
+        <div className="flex-1 min-h-0 p-1.5 bg-gradient-to-br from-[#071630] via-[#0b254a] to-[#061429] flex flex-col overflow-hidden">
+          {activeWindowHidden ? (
+            <div className="flex-1 rounded-lg border border-slate-700 bg-[#0b1933]/80 flex flex-col items-center justify-center p-4 text-center gap-2">
+              <div className="text-xs font-bold text-white">{activeWindowTitle}</div>
+              <div className="font-mono-tech text-[11px] text-slate-400">
+                {!activeWindowRect.open
+                  ? lang === 'id'
+                    ? 'Jendela ini sedang ditutup di Laptop & Videotron 3D.'
+                    : 'This window is currently closed on Laptop & 3D Videotron.'
+                  : lang === 'id'
+                    ? 'Jendela ini sedang diminimalkan di Taskbar.'
+                    : 'This window is currently minimized in the Taskbar.'}
+              </div>
+              <button
+                type="button"
+                onClick={() => focusWindow(state.activeApp)}
+                className="px-3 py-1.5 rounded-md bg-[#FFDB00] hover:bg-[#E6C500] text-[#1f242d] text-xs font-bold cursor-pointer"
+              >
+                {lang === 'id' ? 'Tampilkan Kembali Jendela' : 'Restore Window'}
+              </button>
+            </div>
+          ) : (
+            <div className="flex-1 min-h-0 flex flex-col rounded-lg overflow-hidden border border-sky-400/75 shadow-xl bg-[#0f172a]">
+              {/* Authentic Windows 11 Title Bar matching 3D Videotron drawWindowFrame */}
+              <div className="h-8 px-2.5 bg-[#1e293b] border-b border-slate-700/80 flex items-center justify-between gap-2 shrink-0 select-none">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${activeWindowDot}`} />
+                  <span className="text-[11px] font-semibold text-slate-100 truncate">
+                    {activeWindowTitle}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeState((prev) => ({
+                        ...prev,
+                        windows: {
+                          ...prev.windows,
+                          [state.activeApp]: { ...prev.windows[state.activeApp], minimized: true },
+                        },
+                      }))
+                    }
+                    className="w-6 h-6 rounded hover:bg-slate-700 flex items-center justify-center text-slate-300 cursor-pointer"
+                    title="Minimize"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeState((prev) => ({
+                        ...prev,
+                        windows: {
+                          ...prev.windows,
+                          [state.activeApp]: {
+                            ...prev.windows[state.activeApp],
+                            maximized: !prev.windows[state.activeApp].maximized,
+                          },
+                        },
+                      }))
+                    }
+                    className="w-6 h-6 rounded hover:bg-slate-700 flex items-center justify-center text-slate-300 cursor-pointer"
+                    title="Maximize / Restore"
+                  >
+                    {activeWindowRect.maximized ? (
+                      <Minimize2 className="w-3 h-3" />
+                    ) : (
+                      <Maximize2 className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeState((prev) => ({
+                        ...prev,
+                        windows: {
+                          ...prev.windows,
+                          [state.activeApp]: { ...prev.windows[state.activeApp], open: false },
+                        },
+                      }))
+                    }
+                    className="w-6 h-6 rounded hover:bg-red-600 flex items-center justify-center text-slate-300 hover:text-white cursor-pointer"
+                    title="Close"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-hidden">{activeAppBody}</div>
+            </div>
+          )}
+        </div>
+
+        {/* Authentic Windows 11 Taskbar matching 3D Videotron drawTaskbar */}
+        <div className="h-10 px-2 bg-[#0f172a] border-t border-slate-700/80 flex items-center justify-between gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 min-w-0 overflow-x-auto elban-scroll">
+            <button
+              type="button"
+              onClick={() => applyPreset('overview')}
+              title={lang === 'id' ? 'Reset Tata Letak 3 Jendela (Start)' : 'Reset 3-Window Layout'}
+              className="w-7 h-7 rounded hover:bg-slate-800 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <div className="grid grid-cols-2 gap-0.5">
+                <span className="w-1.5 h-1.5 bg-sky-400 block" />
+                <span className="w-1.5 h-1.5 bg-sky-400 block" />
+                <span className="w-1.5 h-1.5 bg-sky-400 block" />
+                <span className="w-1.5 h-1.5 bg-sky-400 block" />
+              </div>
+            </button>
+
+            {(
+              [
+                { id: 'chrome', label: 'Chrome', dot: 'bg-amber-400' },
+                { id: 'milestone', label: 'Milestone', dot: 'bg-sky-400' },
+                { id: 'map', label: 'Peta ID', dot: 'bg-emerald-400' },
+              ] as Array<{ id: WindowsAppId; label: string; dot: string }>
+            ).map((item) => {
+              const w = state.windows[item.id];
+              const focused = state.activeApp === item.id && w.open && !w.minimized;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleTaskbarToggle(item.id)}
+                  className={`px-2 py-1 rounded text-[10.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 border ${
+                    focused
+                      ? 'bg-sky-500/20 text-white border-sky-400/50'
+                      : 'bg-slate-800/80 text-slate-300 border-transparent hover:bg-slate-700'
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full ${item.dot}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 font-mono-tech">
+            <button
+              type="button"
+              onClick={() => applyPreset(state.layoutPreset === 'pip' ? 'overview' : 'pip')}
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold cursor-pointer transition-colors ${
+                state.layoutPreset === 'pip'
+                  ? 'bg-[#FFDB00] text-slate-950'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+              title={lang === 'id' ? 'Alihkan Mode PiP / 3-Grid' : 'Toggle PiP / 3-Grid'}
+            >
+              {state.layoutPreset === 'pip' ? 'PiP' : '3-Grid'}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeState((prev) => ({ ...prev, hdmiConnected: !prev.hdmiConnected }))
+              }
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border cursor-pointer ${
+                state.hdmiConnected
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-400/50 text-rose-300'
+              }`}
+              title={lang === 'id' ? 'Status HDMI-1 Videotron' : 'Videotron HDMI-1 Status'}
+            >
+              {state.hdmiConnected ? 'HDMI-1' : 'OFF'}
+            </button>
+            <div className="text-right leading-none">
+              <div className="text-[10px] font-bold text-white">{clockText}</div>
+              <div className="text-[8.5px] text-slate-400">WIN 11 · UPG</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-40 bg-black/80 flex items-center justify-center p-2 sm:p-4">
       <div className="w-full max-w-[1280px] h-[90vh] bg-[#1a1d24] border border-[#FFDB00]/45 rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#F5F3EE]">
@@ -2156,6 +2832,17 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
                 </button>
               );
             })}
+            {onChangeDisplayMode && (
+              <button
+                type="button"
+                onClick={() => onChangeDisplayMode('side')}
+                className="px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                title={lang === 'id' ? 'Perkecil ke Panel Samping Kanan' : 'Dock to Right Side Panel'}
+              >
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span>{lang === 'id' ? 'Panel Kanan' : 'Side Panel'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -2177,23 +2864,19 @@ export const WindowsVideotronModal: React.FC<WindowsVideotronModalProps> = ({
 
           {renderWindow(
             'milestone',
-            'Milestone XProtect Smart Client — 8/8 Kamera Aktif (Luar, Lantai 1, Mezanin L2)',
+            milestoneWindowTitle,
             'bg-sky-400',
             renderMilestoneContent()
           )}
           {renderWindow(
             'chrome',
-            state.chromeTab === 'google'
-              ? state.chromeQuery.trim()
-                ? `${state.chromeQuery.trim()} - Penelusuran Google — Google Chrome`
-                : 'Google — Google Chrome'
-              : 'Google Chrome — Portal Operasional Bandara ELBAN UPG',
+            chromeWindowTitle,
             'bg-amber-400',
             renderWindowChromeContent()
           )}
           {renderWindow(
             'map',
-            'Peta Bandara Indonesia — Sebaran Titik Bandara Nusantara',
+            mapWindowTitle,
             'bg-emerald-400',
             renderMapContent()
           )}

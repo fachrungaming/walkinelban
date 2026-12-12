@@ -17,46 +17,74 @@ import {
   buildTufGamingA15Laptop,
   createTufGamingA15SharedResources,
 } from './tufGamingLaptop';
+import {
+  createHologramProjectorStation,
+  HOLOGRAM_FLOOR2_COLLIDER,
+} from './hologramProjector3D';
 
-// Exact Floor 1 indoor architectural dimensions
-export const FLOOR1_MIN_X = -22.6;
-export const FLOOR1_MAX_X = 22.6;
-export const FLOOR1_MIN_Z = -11.5;
-export const FLOOR1_MAX_Z = 17.36;
+import {
+  FLOOR1_MIN_X,
+  FLOOR1_MAX_X,
+  FLOOR1_MIN_Z,
+  FLOOR1_MAX_Z,
+  FLOOR1_WIDTH,
+  FLOOR1_DEPTH,
+  FLOOR1_AREA,
+  BUILDING_HEIGHT_1X,
+  BUILDING_HEIGHT_2X,
+  CEILING_UNDERSIDE_2X,
+  MEZZANINE_MIN_X,
+  MEZZANINE_MAX_X,
+  MEZZANINE_MIN_Z,
+  MEZZANINE_MAX_Z,
+  MEZZANINE_FRONT_MIN_Z,
+  MEZZANINE_WING_WIDTH,
+  MEZZANINE_WEST_INNER_X,
+  MEZZANINE_EAST_INNER_X,
+  MEZZANINE_SLAB_THICKNESS,
+  MEZZANINE_TOP_Y,
+  MEZZANINE_UNDERSIDE_Y,
+  MEZZANINE_EYE_Y,
+  MEZZANINE_SEATED_EYE_Y,
+  LIFT_MIN_X,
+  LIFT_MAX_X,
+  LIFT_CENTER_X,
+  LIFT_MIN_Z,
+  LIFT_MAX_Z,
+  LIFT_CENTER_Z,
+} from './mezzanineConstants';
 
-export const FLOOR1_WIDTH = FLOOR1_MAX_X - FLOOR1_MIN_X; // 45.20 m
-export const FLOOR1_DEPTH = FLOOR1_MAX_Z - FLOOR1_MIN_Z; // 28.86 m
-export const FLOOR1_AREA = FLOOR1_WIDTH * FLOOR1_DEPTH; // 1,304.47 m²
-
-// 2x Building Height (original ceiling underside 7.16 m -> 14.32 m; wall height 7.20 m -> 14.40 m)
-export const BUILDING_HEIGHT_1X = 7.2;
-export const BUILDING_HEIGHT_2X = BUILDING_HEIGHT_1X * 2; // 14.40 m
-export const CEILING_UNDERSIDE_2X = 7.16 * 2; // 14.32 m
-
-// U-Shaped Lantai 2 (Mezanin Kosong) = exact 0.5x Floor 1 area (652.05 m²)
-// Front Cross-Bridge (z = +8.14..+17.14) + West Wing (x = -22.60..-16.20) + East Wing (x = +16.20..+22.60)
-export const MEZZANINE_MIN_X = FLOOR1_MIN_X; // -22.60 m
-export const MEZZANINE_MAX_X = FLOOR1_MAX_X; // +22.60 m
-export const MEZZANINE_MIN_Z = FLOOR1_MIN_Z; // -11.50 m
-export const MEZZANINE_MAX_Z = 17.14; // flush with interior face of front facade
-export const MEZZANINE_FRONT_MIN_Z = 8.14; // 9.00 m deep front cross-bridge
-export const MEZZANINE_WING_WIDTH = 6.4; // 6.40 m wide side wings
-export const MEZZANINE_WEST_INNER_X = MEZZANINE_MIN_X + MEZZANINE_WING_WIDTH; // -16.20 m
-export const MEZZANINE_EAST_INNER_X = MEZZANINE_MAX_X - MEZZANINE_WING_WIDTH; // +16.20 m
-
-export const MEZZANINE_SLAB_THICKNESS = 0.24;
-export const MEZZANINE_TOP_Y = 6.8;
-export const MEZZANINE_UNDERSIDE_Y = MEZZANINE_TOP_Y - MEZZANINE_SLAB_THICKNESS; // 6.56 m
-export const MEZZANINE_EYE_Y = MEZZANINE_TOP_Y + 1.75; // 8.55 m
-export const MEZZANINE_SEATED_EYE_Y = MEZZANINE_TOP_Y + 1.24; // 8.04 m (seated operator eye level)
-
-// Panoramic Glass Lift Shaft (Front-West Lobby, facing +X toward central concourse aisle)
-export const LIFT_MIN_X = -9.64;
-export const LIFT_MAX_X = -7.16;
-export const LIFT_CENTER_X = (LIFT_MIN_X + LIFT_MAX_X) * 0.5; // -8.40 m
-export const LIFT_MIN_Z = 11.8;
-export const LIFT_MAX_Z = 14.28;
-export const LIFT_CENTER_Z = (LIFT_MIN_Z + LIFT_MAX_Z) * 0.5; // +13.04 m
+export {
+  FLOOR1_MIN_X,
+  FLOOR1_MAX_X,
+  FLOOR1_MIN_Z,
+  FLOOR1_MAX_Z,
+  FLOOR1_WIDTH,
+  FLOOR1_DEPTH,
+  FLOOR1_AREA,
+  BUILDING_HEIGHT_1X,
+  BUILDING_HEIGHT_2X,
+  CEILING_UNDERSIDE_2X,
+  MEZZANINE_MIN_X,
+  MEZZANINE_MAX_X,
+  MEZZANINE_MIN_Z,
+  MEZZANINE_MAX_Z,
+  MEZZANINE_FRONT_MIN_Z,
+  MEZZANINE_WING_WIDTH,
+  MEZZANINE_WEST_INNER_X,
+  MEZZANINE_EAST_INNER_X,
+  MEZZANINE_SLAB_THICKNESS,
+  MEZZANINE_TOP_Y,
+  MEZZANINE_UNDERSIDE_Y,
+  MEZZANINE_EYE_Y,
+  MEZZANINE_SEATED_EYE_Y,
+  LIFT_MIN_X,
+  LIFT_MAX_X,
+  LIFT_CENTER_X,
+  LIFT_MIN_Z,
+  LIFT_MAX_Z,
+  LIFT_CENTER_Z,
+};
 const LIFT_WIDTH = LIFT_MAX_X - LIFT_MIN_X; // 2.48 m
 const LIFT_DEPTH = LIFT_MAX_Z - LIFT_MIN_Z; // 2.48 m
 const LIFT_SHAFT_H = 11.2; // leaves 3.12 m clearance below 2x ceiling
@@ -83,6 +111,7 @@ export interface MezzanineStructureHandle {
   deckGroup: THREE.Group;
   elevatorInteractiveRoots: THREE.Object3D[];
   videotronInteractiveRoots: THREE.Object3D[];
+  hologramInteractiveRoots: THREE.Object3D[];
   videotronScreenMesh: THREE.Mesh;
   collisionBoxesFloor1: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
   isWalkableOnMezzanine: (x: number, z: number) => boolean;
@@ -92,6 +121,12 @@ export interface MezzanineStructureHandle {
     elapsedSec: number,
     renderCtx?: MilestoneRenderContext,
     forceRedraw?: boolean
+  ) => void;
+  updateHologram: (delta: number, elapsedSec: number) => void;
+  evaluateHologramPanelClick: (
+    target: 'left_panel' | 'right_panel' | 'center_panel',
+    uvX: number,
+    uvY: number
   ) => void;
   setHdmiConnected: (connected: boolean) => void;
   setLinkHighlight: (active: boolean) => void;
@@ -1391,6 +1426,10 @@ export function createEmptyMezzanineStructure(maxAniso: number): MezzanineStruct
     matVideotronScreen.color.setHex(isNight ? 0xedf4ff : 0xffffff);
   };
 
+  // 7. Lantai 2 Airport Technology 3D Hologram Projector Station & 3-Panel Floating HUD (Front-East Deck)
+  const hologramStation = createHologramProjectorStation(aniso);
+  root.add(hologramStation.root);
+
   const isWalkableOnMezzanine = (x: number, z: number): boolean => {
     // Exclude Lift shaft footprint on Mezzanine deck
     if (
@@ -1403,6 +1442,15 @@ export function createEmptyMezzanineStructure(maxAniso: number): MezzanineStruct
     }
     // Exclude 3-Segment Command Console + 3 Gaming Chairs collider (x: -3.05..3.05, z: 9.45..11.85)
     if (x >= -3.05 && x <= 3.05 && z >= 9.45 && z <= 11.85) {
+      return false;
+    }
+    // Exclude 3D Hologram Projector Pedestal collider on Front-East Deck
+    if (
+      x >= HOLOGRAM_FLOOR2_COLLIDER.minX &&
+      x <= HOLOGRAM_FLOOR2_COLLIDER.maxX &&
+      z >= HOLOGRAM_FLOOR2_COLLIDER.minZ &&
+      z <= HOLOGRAM_FLOOR2_COLLIDER.maxZ
+    ) {
       return false;
     }
     // Front Cross-Bridge (z: 8.65 .. 16.45, full width)
@@ -1443,6 +1491,7 @@ export function createEmptyMezzanineStructure(maxAniso: number): MezzanineStruct
     leftLaptopTex.dispose();
     rightLaptopTex.dispose();
     tufResources.disposeAll();
+    hologramStation.dispose();
   };
 
   return {
@@ -1450,6 +1499,7 @@ export function createEmptyMezzanineStructure(maxAniso: number): MezzanineStruct
     deckGroup,
     elevatorInteractiveRoots,
     videotronInteractiveRoots,
+    hologramInteractiveRoots: hologramStation.interactiveRoots,
     videotronScreenMesh: vtScreenFace,
     collisionBoxesFloor1: [
       // Panoramic Lift shaft footprint on Floor 1
@@ -1469,6 +1519,8 @@ export function createEmptyMezzanineStructure(maxAniso: number): MezzanineStruct
     isWalkableOnMezzanine,
     setElevatorPose,
     updateVideotronScreen,
+    updateHologram: hologramStation.update,
+    evaluateHologramPanelClick: hologramStation.evaluatePanelClick,
     setHdmiConnected,
     setLinkHighlight,
     setNightMode,

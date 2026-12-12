@@ -14,16 +14,20 @@ import {
   MousePointerClick,
   PictureInPicture2,
   Server,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { DirectoryView } from './components/DirectoryView';
 import { EquipmentInspectorModal } from './components/EquipmentInspectorModal';
+import { MezzanineCommandHUD } from './components/MezzanineCommandHUD';
 import { PasControllerPanel } from './components/PasControllerPanel';
 import { ServerRackDigitalTwinModal } from './components/ServerRackDigitalTwinModal';
 import { TOCEvaluationModal } from './components/TOCEvaluationModal';
 import { LIGHT_CIRCUIT_META, TopHeader } from './components/TopHeader';
 import { VoiceCommandBar } from './components/VoiceCommandBar';
 import { WindowsVideotronModal } from './components/WindowsVideotronModal';
+import { MEZZANINE_MODULE_MAP } from './data/mezzanineCatalog';
+import { useMezzanineStore } from './store/useMezzanineStore';
 import {
   COMPONENT_MAP,
   SUBSYSTEM_LAYER_LABELS,
@@ -117,10 +121,13 @@ export default function App() {
   const [tocModalOpen, setTocModalOpen] = useState(false);
   const [serverRackModalOpen, setServerRackModalOpen] = useState(false);
   const [windowsModalOpen, setWindowsModalOpen] = useState(false);
+  const [windowsDisplayMode, setWindowsDisplayMode] = useState<'side' | 'full'>('side');
   const [windowsState, setWindowsState] = useState<WindowsDesktopState>(createDefaultWindowsState);
   const [windowsConsoleSource, setWindowsConsoleSource] =
     useState<HoverTelemetryData['consoleTarget']>('main-laptop');
   const [videotronFocusMode, setVideotronFocusMode] = useState(false);
+  const [hologramFocusMode, setHologramFocusMode] = useState(false);
+  const [hologramHudOpen, setHologramHudOpen] = useState(false);
   const [seatedChairId, setSeatedChairId] = useState<MezzanineChairId | null>(null);
   const [activeCameraPovId, setActiveCameraPovId] = useState<string | null>(null);
   const [cameraPovDrawerOpen, setCameraPovDrawerOpen] = useState(false);
@@ -178,6 +185,14 @@ export default function App() {
         onVideotronFocusChange: (focused) => {
           setVideotronFocusMode(focused);
         },
+        onHologramFocusChange: (focused) => {
+          setHologramFocusMode(focused);
+          if (focused) setHologramHudOpen(true);
+        },
+        onOpenHologramHud: () => {
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().setDrawerOpen(true);
+        },
         onIntroStateChange: (playing) => {
           setIntroPlaying(playing);
         },
@@ -210,6 +225,7 @@ export default function App() {
           setHoverTelemetry(null);
           const src = target ?? 'main-laptop';
           setWindowsConsoleSource(src);
+          setWindowsDisplayMode('side');
           if (src === 'left-laptop') {
             setWindowsState((prev) => ({
               ...prev,
@@ -416,6 +432,7 @@ export default function App() {
           setTocModalOpen(false);
           setServerRackModalOpen(false);
           setWindowsConsoleSource('main-laptop');
+          setWindowsDisplayMode('side');
           setWindowsState((prev) => ({
             ...prev,
             activeApp: 'chrome',
@@ -430,6 +447,7 @@ export default function App() {
           setTocModalOpen(false);
           setServerRackModalOpen(false);
           setWindowsConsoleSource('main-laptop');
+          setWindowsDisplayMode('side');
           setWindowsState((prev) => ({
             ...prev,
             activeApp: 'map',
@@ -444,6 +462,7 @@ export default function App() {
           setTocModalOpen(false);
           setServerRackModalOpen(false);
           setWindowsConsoleSource('main-laptop');
+          setWindowsDisplayMode('side');
           setWindowsState((prev) => ({
             ...prev,
             activeApp: 'milestone',
@@ -453,6 +472,55 @@ export default function App() {
           sceneCtrlRef.current?.setVideotronLinkHighlight(true);
           setWindowsModalOpen(true);
           break;
+        case 'HOLOGRAM_FOCUS':
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().setDrawerOpen(true, 'inventory');
+          sceneCtrlRef.current?.focusHologramStation('l2_overview');
+          break;
+        case 'HOLOGRAM_SCALE':
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().cycleHologramScale();
+          break;
+        case 'HOLOGRAM_LABELS_TOGGLE':
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().toggle3DLabels();
+          break;
+        case 'HOLOGRAM_DISCONNECT':
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().disconnectDevice();
+          break;
+        case 'HOLOGRAM_EQUIP_XRAY':
+        case 'HOLOGRAM_EQUIP_WTMD':
+        case 'HOLOGRAM_EQUIP_PAS':
+        case 'HOLOGRAM_EQUIP_PABX':
+        case 'HOLOGRAM_EQUIP_FIDS':
+        case 'HOLOGRAM_EQUIP_CCTV':
+        case 'HOLOGRAM_EQUIP_SWITCH':
+        case 'HOLOGRAM_EQUIP_UPS': {
+          const modMap: Record<string, string> = {
+            HOLOGRAM_EQUIP_XRAY: 'mz-mod-xray',
+            HOLOGRAM_EQUIP_WTMD: 'mz-mod-wtmd',
+            HOLOGRAM_EQUIP_PAS: 'mz-mod-pas',
+            HOLOGRAM_EQUIP_PABX: 'mz-mod-pbx',
+            HOLOGRAM_EQUIP_FIDS: 'mz-mod-fids',
+            HOLOGRAM_EQUIP_CCTV: 'mz-mod-cctv',
+            HOLOGRAM_EQUIP_SWITCH: 'mz-mod-cisco',
+            HOLOGRAM_EQUIP_UPS: 'mz-mod-ups',
+          };
+          setInspectedTarget(null);
+          setTocModalOpen(false);
+          setServerRackModalOpen(false);
+          setWindowsModalOpen(false);
+          setHologramHudOpen(true);
+          useMezzanineStore.getState().equipDevice(modMap[intentId]);
+          useMezzanineStore.getState().setDrawerOpen(true, 'inventory');
+          sceneCtrlRef.current?.focusHologramStation('l2_center_showcase');
+          break;
+        }
       }
     },
     [handleSetAllLights, showZoneToast]
@@ -533,6 +601,7 @@ export default function App() {
     (activeZones: ZoneId[], mode: PasBroadcastMode | 'idle') => {
       setPasActive(mode !== 'idle' && activeZones.length > 0);
       sceneCtrlRef.current?.setPasBroadcastState(activeZones, mode);
+      useMezzanineStore.getState().syncPasFromFloor1(activeZones, mode);
     },
     []
   );
@@ -624,7 +693,7 @@ export default function App() {
       />
 
       {/* Voice Command Sensor & Text Fallback Bar */}
-      {!inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+      {!inspectedTarget && !tocModalOpen && !serverRackModalOpen && !(windowsModalOpen && windowsDisplayMode === 'full') && (
         <VoiceCommandBar
           lang={lang}
           supported={voice.supported}
@@ -684,7 +753,7 @@ export default function App() {
             !inspectedTarget &&
             !tocModalOpen &&
             !serverRackModalOpen &&
-            !windowsModalOpen &&
+            !(windowsModalOpen && windowsDisplayMode === 'full') &&
             !voice.panelOpen &&
             !voice.listening &&
             voice.status === 'idle' && (
@@ -756,7 +825,7 @@ export default function App() {
           )}
 
           {/* Hover Technical Telemetry Tooltip */}
-          {hoverTelemetry && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && !introPlaying && (
+          {hoverTelemetry && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !(windowsModalOpen && windowsDisplayMode === 'full') && !introPlaying && (
             <div
               className="fixed z-30 pointer-events-none bg-[#323232]/96 border border-[#FFDB00]/45 rounded-xl shadow-2xl px-3.5 py-2.5 w-64 text-[#F5F3EE]"
               style={{
@@ -890,12 +959,65 @@ export default function App() {
                           ? lang === 'id'
                             ? 'Klik untuk Fokus Layar Videotron'
                             : 'Click to Focus Videotron Screen'
-                          : lang === 'id'
-                            ? 'Klik untuk kontrol Windows & Videotron'
-                            : 'Click to control Windows & Videotron'}
+                          : hoverTelemetry.consoleTarget === 'left-laptop' ||
+                              hoverTelemetry.consoleTarget === 'right-laptop' ||
+                              hoverTelemetry.consoleTarget === 'main-laptop'
+                            ? lang === 'id'
+                              ? 'Klik untuk buka editor layar di kanan'
+                              : 'Click to open right-side screen editor'
+                            : lang === 'id'
+                              ? 'Klik untuk kontrol Windows & Videotron'
+                              : 'Click to control Windows & Videotron'}
                     </span>
                   </div>
                 </>
+              ) : hoverTelemetry.isHologramStation ? (
+                (() => {
+                  const holoState = useMezzanineStore.getState();
+                  const equipped = holoState.mezzanine.equippedDeviceId
+                    ? MEZZANINE_MODULE_MAP[holoState.mezzanine.equippedDeviceId]
+                    : undefined;
+                  const targetLabel =
+                    hoverTelemetry.hologramTarget === 'left_panel'
+                      ? lang === 'id' ? 'Left Panel · Katalog Airport Tech' : 'Left Panel · Airport Tech Catalog'
+                      : hoverTelemetry.hologramTarget === 'center_panel'
+                        ? lang === 'id' ? 'Center Showcase · Proyeksi Utama' : 'Center Showcase · Main Projection'
+                        : hoverTelemetry.hologramTarget === 'right_panel'
+                          ? lang === 'id' ? 'Right Diagnostics · Sinyal & Skematik' : 'Right Diagnostics · Signal & Schematic'
+                          : hoverTelemetry.hologramTarget === 'model'
+                            ? lang === 'id' ? 'Model Hologram 3D Aktif' : 'Active 3D Hologram Model'
+                            : lang === 'id' ? 'Proyektor Hologram Meja (L2)' : 'Tabletop Hologram Projector (L2)';
+                  return (
+                    <>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-mono-tech font-semibold text-cyan-300">
+                          {equipped ? equipped.code : 'STANDBY'}
+                        </span>
+                        <span className="font-mono-tech font-bold text-[#FFDB00]">
+                          {holoState.mezzanine.hologramScale === 0
+                            ? 'OFF'
+                            : `${holoState.mezzanine.hologramScale.toFixed(1)}x`}
+                        </span>
+                      </div>
+                      <div className="font-charm text-base font-bold text-white mt-0.5">
+                        {targetLabel}
+                      </div>
+                      <div className="text-xs text-[#D6D3CB] mt-0.5">
+                        {equipped
+                          ? lang === 'id' ? equipped.name_id : equipped.name_en
+                          : lang === 'id' ? 'Tidak ada perangkat terhubung' : 'No device equipped'}
+                      </div>
+                      <div className="text-xs text-[#FFDB00] font-semibold mt-1.5 flex items-center gap-1">
+                        <MousePointerClick className="w-3.5 h-3.5 text-[#FFDB00]" />
+                        <span>
+                          {lang === 'id'
+                            ? 'Klik untuk fokus & kontrol Hologram 3D'
+                            : 'Click to focus & control 3D Hologram'}
+                        </span>
+                      </div>
+                    </>
+                  );
+                })()
               ) : hoverTelemetry.elevatorFloorTarget ? (
                 <>
                   <div className="flex items-center justify-between text-[11px]">
@@ -1042,7 +1164,7 @@ export default function App() {
           )}
 
           {/* Unified Collapsible Bottom Control Dock (Floor Switcher + Unified 8-Camera POV + Subsystem Filter) */}
-          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !(windowsModalOpen && windowsDisplayMode === 'full') && (
             <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center max-w-[min(900px,94vw)]">
               {/* Active 3D Camera POV HUD Bar */}
               {activeCameraPov && (
@@ -1111,6 +1233,7 @@ export default function App() {
                         },
                       }));
                       sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+                      setWindowsDisplayMode('full');
                       setWindowsModalOpen(true);
                     }}
                     className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-300 font-semibold cursor-pointer transition-colors"
@@ -1207,6 +1330,7 @@ export default function App() {
                     onClick={() => {
                       setWindowsConsoleSource('videotron');
                       sceneCtrlRef.current?.setVideotronLinkHighlight(true);
+                      setWindowsDisplayMode('full');
                       setWindowsModalOpen(true);
                     }}
                     className="px-2 py-1 rounded bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/50 text-sky-200 font-semibold cursor-pointer transition-colors flex items-center gap-1"
@@ -1411,14 +1535,42 @@ export default function App() {
                       onClick={() => {
                         setHoverTelemetry(null);
                         setWindowsConsoleSource('main-laptop');
+                        setWindowsDisplayMode('side');
                         sceneCtrlRef.current?.setVideotronLinkHighlight(true);
                         setWindowsModalOpen(true);
                       }}
-                      className="px-2.5 py-1 rounded-md bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer transition-colors"
+                      className="px-2.5 py-1 rounded-md bg-[#FFDB00] hover:bg-[#E6C500] text-[#242424] text-xs font-bold shadow-md flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                     >
                       <Laptop className="w-3.5 h-3.5" />
                       <span>
                         {lang === 'id' ? 'Kontrol Laptop & Videotron' : 'Laptop & Videotron'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHoverTelemetry(null);
+                        setViewMode('3d');
+                        setInspectedTarget(null);
+                        if (hologramFocusMode) {
+                          sceneCtrlRef.current?.exitHologramFocus();
+                        } else {
+                          setHologramHudOpen(true);
+                          useMezzanineStore.getState().setDrawerOpen(true, 'inventory');
+                          sceneCtrlRef.current?.focusHologramStation('l2_overview');
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md border text-xs font-bold shadow-md flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        hologramFocusMode
+                          ? 'bg-cyan-400 text-[#0f172a] border-cyan-300'
+                          : 'bg-[#1c212b] hover:bg-[#2a3242] border-cyan-400/55 text-cyan-300'
+                      }`}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {hologramFocusMode
+                          ? lang === 'id' ? 'Keluar Hologram' : 'Exit Hologram'
+                          : lang === 'id' ? 'Proyektor Hologram 3D' : '3D Hologram Projector'}
                       </span>
                     </button>
                   </>
@@ -1504,7 +1656,7 @@ export default function App() {
           )}
 
           {/* Active Voice-Triggered Multi-Floor Cinematic Tour Banner */}
-          {tourActive && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+          {tourActive && !introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !(windowsModalOpen && windowsDisplayMode === 'full') && (
             <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-25 bg-[#1c212b]/96 border border-[#FFDB00]/70 rounded-xl shadow-2xl px-4 py-2.5 flex flex-wrap items-center justify-center gap-3 text-xs max-w-[92vw]">
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
@@ -1529,7 +1681,7 @@ export default function App() {
           )}
 
           {/* Bottom-Left Collapsible PAS Zone Audio Matrix Controller */}
-          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !windowsModalOpen && (
+          {!introPlaying && !inspectedTarget && !tocModalOpen && !serverRackModalOpen && !(windowsModalOpen && windowsDisplayMode === 'full') && (
             <PasControllerPanel
               lang={lang}
               currentZoneId={currentZoneId}
@@ -1539,6 +1691,28 @@ export default function App() {
               externalExpandSignal={pasExternalExpandSignal}
             />
           )}
+
+          {/* Floor 2 Airport Technology 3D Hologram Projector 3-Panel HUD */}
+          {(activeFloor === 'L2' || hologramFocusMode || hologramHudOpen) &&
+            !introPlaying &&
+            !inspectedTarget &&
+            !tocModalOpen &&
+            !serverRackModalOpen &&
+            !windowsModalOpen && (
+              <MezzanineCommandHUD
+                lang={lang}
+                hologramFocusMode={hologramFocusMode}
+                onSelectPreset={(presetId) => {
+                  setViewMode('3d');
+                  setInspectedTarget(null);
+                  setHologramHudOpen(true);
+                  sceneCtrlRef.current?.focusHologramStation(presetId);
+                }}
+                onExitFocus={() => {
+                  sceneCtrlRef.current?.exitHologramFocus();
+                }}
+              />
+            )}
 
         </>
       )}
@@ -1609,6 +1783,8 @@ export default function App() {
           switchesOnCount={switchesOnCount}
           consoleSource={windowsConsoleSource}
           active3DCamId={activeCameraPovId}
+          displayMode={windowsDisplayMode}
+          onChangeDisplayMode={setWindowsDisplayMode}
           onJumpToCameraPov={(camId) => {
             setWindowsModalOpen(false);
             setCameraPovDrawerOpen(false);

@@ -179,6 +179,9 @@ export interface HoverTelemetryData {
   uvActionLabel?: string;
   gamingChairId?: MezzanineChairId;
   cameraPovId?: string;
+  isHologramStation?: boolean;
+  hologramTarget?: 'pad' | 'model' | 'left_panel' | 'center_panel' | 'right_panel';
+  holoSubPartId?: string;
   screenX: number;
   screenY: number;
 }
