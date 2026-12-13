@@ -37,6 +37,7 @@ interface MezzanineCommandHUDProps {
   hologramFocusMode: boolean;
   onSelectPreset: (presetId: MezzaninePresetId) => void;
   onExitFocus?: () => void;
+  onActivateVoice?: () => void;
 }
 
 const PRESET_BUTTONS: Array<{
@@ -73,6 +74,7 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
   hologramFocusMode,
   onSelectPreset,
   onExitFocus,
+  onActivateVoice,
 }) => {
   const {
     camera,
@@ -214,7 +216,13 @@ export const MezzanineCommandHUD: React.FC<MezzanineCommandHUDProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setDrawerOpen(!drawerOpen)}
+              onClick={() => {
+                const nextOpen = !drawerOpen;
+                setDrawerOpen(nextOpen);
+                if (nextOpen) {
+                  onActivateVoice?.();
+                }
+              }}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 drawerOpen
                   ? 'bg-[#FFDB00] text-[#1c212b]'

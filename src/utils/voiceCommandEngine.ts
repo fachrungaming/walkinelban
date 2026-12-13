@@ -17,6 +17,7 @@ export type VoiceIntentId =
   | 'OPEN_WINDOWS_MAP'
   | 'OPEN_WINDOWS_MILESTONE'
   | 'HOLOGRAM_FOCUS'
+  | 'HOLOGRAM_EXIT'
   | 'HOLOGRAM_SCALE'
   | 'HOLOGRAM_LABELS_TOGGLE'
   | 'HOLOGRAM_DISCONNECT'
@@ -69,10 +70,14 @@ const FILLER_WORDS = new Set([
   'sekarang',
   'langsung',
   'tampilkan',
+  'tampilan',
   'tunjukan',
   'tunjukkan',
+  'proyeksikan',
   'tolonglah',
   'minta',
+  'pada',
+  'peralatan',
 ]);
 
 // Extensible Voice Intent Registry (FR-VC-05)
@@ -501,6 +506,24 @@ export const VOICE_INTENT_REGISTRY: VoiceIntentDefinition[] = [
     ],
   },
   {
+    id: 'HOLOGRAM_EXIT',
+    category: 'workspace',
+    label_id: 'Keluar dari Fokus Proyektor Hologram',
+    label_en: 'Exit 3D Hologram Projector Focus',
+    samplePhrase: 'Tutup proyektor hologram',
+    exactPhrases: [
+      'tutup proyektor hologram',
+      'tutup hologram',
+      'keluar proyektor hologram',
+      'keluar hologram',
+      'keluar dari hologram',
+    ],
+    keywordGroups: [
+      ['tutup', 'hologram'],
+      ['keluar', 'hologram'],
+    ],
+  },
+  {
     id: 'HOLOGRAM_SCALE',
     category: 'workspace',
     label_id: 'Ubah Skala Proyeksi Hologram (0.5x / 1.0x / 1.5x / OFF)',
@@ -542,54 +565,91 @@ export const VOICE_INTENT_REGISTRY: VoiceIntentDefinition[] = [
   {
     id: 'HOLOGRAM_EQUIP_XRAY',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram Unit X-Ray Bagasi',
-    label_en: 'Project Baggage X-Ray Hologram',
-    samplePhrase: 'Proyeksi hologram X-Ray',
-    exactPhrases: ['proyeksi x ray', 'proyeksi hologram x ray', 'hologram x ray', 'hologram xray'],
+    label_id: 'Tampilkan X-Ray pada Proyektor Hologram',
+    label_en: 'Project Baggage X-Ray on Hologram',
+    samplePhrase: 'Tampilkan X-Ray pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi x ray',
+      'proyeksi hologram x ray',
+      'hologram x ray',
+      'hologram xray',
+      'x ray proyektor hologram',
+      'xray proyektor hologram',
+      'rapiscan proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'x', 'ray'],
       ['hologram', 'xray'],
       ['proyeksi', 'x', 'ray'],
       ['proyeksi', 'xray'],
+      ['hologram', 'rapiscan'],
+      ['hologram', 'eksrei'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_WTMD',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram WTMD & HHMD',
-    label_en: 'Project WTMD & HHMD Hologram',
-    samplePhrase: 'Proyeksi hologram WTMD',
-    exactPhrases: ['proyeksi wtmd', 'hologram wtmd', 'hologram hhmd', 'hologram detektor logam'],
+    label_id: 'Tampilkan WTMD & HHMD pada Proyektor Hologram',
+    label_en: 'Project WTMD & HHMD on Hologram',
+    samplePhrase: 'Tampilkan WTMD pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi wtmd',
+      'hologram wtmd',
+      'hologram hhmd',
+      'hologram detektor logam',
+      'wtmd proyektor hologram',
+      'ceia proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'wtmd'],
       ['proyeksi', 'wtmd'],
       ['hologram', 'hhmd'],
+      ['hologram', 'ceia'],
       ['detektor', 'logam'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_PAS',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram Public Address (PAS)',
-    label_en: 'Project Public Address (PAS) Hologram',
-    samplePhrase: 'Proyeksi hologram PAS',
-    exactPhrases: ['proyeksi pas', 'hologram pas', 'hologram tata suara', 'hologram public address'],
+    label_id: 'Tampilkan PAS pada Proyektor Hologram',
+    label_en: 'Project Public Address (PAS) on Hologram',
+    samplePhrase: 'Tampilkan PAS pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi pas',
+      'hologram pas',
+      'hologram tata suara',
+      'hologram public address',
+      'pas proyektor hologram',
+      'bosch pas proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'pas'],
       ['proyeksi', 'pas'],
       ['hologram', 'suara'],
+      ['hologram', 'bosch'],
+      ['hologram', 'praesensa'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_PABX',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram PABX / IP-PBX',
-    label_en: 'Project PABX / IP-PBX Hologram',
-    samplePhrase: 'Proyeksi hologram PABX',
-    exactPhrases: ['proyeksi pabx', 'hologram pabx', 'hologram ip pbx', 'buka pabx'],
+    label_id: 'Tampilkan PABX / IGCS pada Proyektor Hologram',
+    label_en: 'Project PABX / IGCS on Hologram',
+    samplePhrase: 'Tampilkan PABX pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi pabx',
+      'hologram pabx',
+      'hologram ip pbx',
+      'hologram igcs',
+      'pabx proyektor hologram',
+      'igcs proyektor hologram',
+      'buka pabx',
+    ],
     keywordGroups: [
       ['hologram', 'pabx'],
       ['proyeksi', 'pabx'],
+      ['hologram', 'igcs'],
+      ['hologram', 'radio'],
       ['pabx'],
       ['pbx'],
     ],
@@ -597,63 +657,172 @@ export const VOICE_INTENT_REGISTRY: VoiceIntentDefinition[] = [
   {
     id: 'HOLOGRAM_EQUIP_FIDS',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram FIDS & Master Clock',
-    label_en: 'Project FIDS & Master Clock Hologram',
-    samplePhrase: 'Proyeksi hologram FIDS',
-    exactPhrases: ['proyeksi fids', 'hologram fids', 'hologram jadwal'],
+    label_id: 'Tampilkan FIDS & Master Clock pada Proyektor Hologram',
+    label_en: 'Project FIDS & Master Clock on Hologram',
+    samplePhrase: 'Tampilkan FIDS pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi fids',
+      'hologram fids',
+      'hologram jadwal',
+      'fids proyektor hologram',
+      'master clock proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'fids'],
       ['proyeksi', 'fids'],
+      ['hologram', 'clock'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_CCTV',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram CCTV & VMS',
-    label_en: 'Project CCTV & VMS Hologram',
-    samplePhrase: 'Proyeksi hologram CCTV',
-    exactPhrases: ['proyeksi cctv', 'hologram cctv', 'hologram vms', 'proyeksi vms'],
+    label_id: 'Tampilkan CCTV & VMS pada Proyektor Hologram',
+    label_en: 'Project CCTV & VMS on Hologram',
+    samplePhrase: 'Tampilkan CCTV pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi cctv',
+      'hologram cctv',
+      'hologram vms',
+      'proyeksi vms',
+      'cctv proyektor hologram',
+      'nvr proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'cctv'],
       ['proyeksi', 'cctv'],
       ['hologram', 'vms'],
+      ['hologram', 'nvr'],
+      ['hologram', 'pids'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_SWITCH',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram Managed Switch & Server',
-    label_en: 'Project Managed Switch & Server Hologram',
-    samplePhrase: 'Proyeksi hologram Switch',
-    exactPhrases: ['proyeksi switch', 'hologram switch', 'hologram cisco', 'hologram server', 'hologram jaringan'],
+    label_id: 'Tampilkan Switch & Rak Server 42U pada Proyektor Hologram',
+    label_en: 'Project Switch & 42U Server Rack on Hologram',
+    samplePhrase: 'Tampilkan Server pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi switch',
+      'hologram switch',
+      'hologram cisco',
+      'hologram server',
+      'hologram jaringan',
+      'switch proyektor hologram',
+      'server proyektor hologram',
+      'rak server proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'switch'],
       ['hologram', 'cisco'],
       ['hologram', 'server'],
+      ['hologram', 'mikrotik'],
       ['proyeksi', 'switch'],
+      ['proyeksi', 'server'],
     ],
   },
   {
     id: 'HOLOGRAM_EQUIP_UPS',
     category: 'workspace',
-    label_id: 'Proyeksikan Hologram UPS & Relay Proteksi',
-    label_en: 'Project UPS & Protection Relay Hologram',
-    samplePhrase: 'Proyeksi hologram UPS',
-    exactPhrases: ['proyeksi ups', 'hologram ups', 'hologram catu daya', 'hologram relay'],
+    label_id: 'Tampilkan UPS & Proteksi MCFA pada Proyektor Hologram',
+    label_en: 'Project UPS & MCFA Protection on Hologram',
+    samplePhrase: 'Tampilkan UPS pada proyektor hologram',
+    exactPhrases: [
+      'proyeksi ups',
+      'hologram ups',
+      'hologram catu daya',
+      'hologram relay',
+      'hologram mcfa',
+      'ups proyektor hologram',
+      'mcfa proyektor hologram',
+    ],
     keywordGroups: [
       ['hologram', 'ups'],
       ['proyeksi', 'ups'],
       ['catu', 'daya'],
       ['hologram', 'relay'],
+      ['hologram', 'mcfa'],
+      ['hologram', 'apc'],
     ],
   },
 ];
+
+export interface ParseVoiceOptions {
+  hologramActive?: boolean;
+}
+
+const HOLOGRAM_EQUIP_MATCHERS: Array<{
+  intentId: VoiceIntentId;
+  phrases: string[];
+  tokens: string[];
+}> = [
+  {
+    intentId: 'HOLOGRAM_EQUIP_XRAY',
+    phrases: ['x ray', 'eks ray', 'mesin x ray', 'pemindai bagasi'],
+    tokens: ['xray', 'eksrei', 'rapiscan', '620dv', 'konveyor', 'conveyor'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_WTMD',
+    phrases: ['detektor logam', 'metal detector', 'gerbang logam'],
+    tokens: ['wtmd', 'hhmd', 'ceia', 'pd140n', 'pd140', 'detektor'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_PAS',
+    phrases: ['public address', 'tata suara', 'call station', 'audio zona'],
+    tokens: ['pas', 'pass', 'bosch', 'praesensa', 'speaker', 'amplifier', 'paging', 'aas'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_PABX',
+    phrases: ['ip pbx', 'radio darat', 'crash car', 'pkp pk'],
+    tokens: ['pabx', 'pbx', 'igcs', 'telepon', 'intercom', 'radio', 'arff'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_FIDS',
+    phrases: ['jadwal penerbangan', 'info penerbangan', 'master clock', 'papan jadwal'],
+    tokens: ['fids', 'fits', 'fitz', 'fid', 'aodb', 'kiosk'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_CCTV',
+    phrases: ['kamera pengawas', 'radar pids'],
+    tokens: ['cctv', 'vms', 'nvr', 'pids', 'hikvision', 'ipela', 'ptz', 'fisheye', 'kamera'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_SWITCH',
+    phrases: ['managed switch', 'rak server', 'rack server', 'rak 42u'],
+    tokens: ['switch', 'cisco', 'mikrotik', 'crs326', 'ccr2004', 'server', 'dell', 'r360', 'kvm', 'jaringan', '42u'],
+  },
+  {
+    intentId: 'HOLOGRAM_EQUIP_UPS',
+    phrases: ['smart ups', 'catu daya', 'fire alarm', 'alarm kebakaran', 'flap barrier', 'relay proteksi'],
+    tokens: ['ups', 'apc', 'pdu', 'mcfa', 'relay', 'proteksi', 'baterai'],
+  },
+];
+
+function matchHologramEquipment(tokens: string[], normalized: string): VoiceIntentId | null {
+  const tokenSet = new Set(tokens);
+  for (const m of HOLOGRAM_EQUIP_MATCHERS) {
+    if (m.phrases.some((p) => normalized.includes(p))) {
+      return m.intentId;
+    }
+    if (m.tokens.some((tok) => tokenSet.has(tok))) {
+      return m.intentId;
+    }
+  }
+  return null;
+}
 
 export function normalizeVoiceText(raw: string): string {
   return raw
     .toLowerCase()
     .replace(/x-ray/g, 'x ray')
     .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\bp\s+a\s+s\b/g, 'pas')
+    .replace(/\bf\s+i\s+d\s+s\b/g, 'fids')
+    .replace(/\bu\s+p\s+s\b/g, 'ups')
+    .replace(/\bw\s+t\s+m\s+d\b/g, 'wtmd')
+    .replace(/\bc\s+c\s+t\s+v\b/g, 'cctv')
+    .replace(/\bp\s+a\s+b\s+x\b/g, 'pabx')
+    .replace(/\bi\s+g\s+c\s+s\b/g, 'igcs')
+    .replace(/\bm\s+c\s+f\s+a\b/g, 'mcfa')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -689,7 +858,7 @@ function phraseSimilarity(a: string, b: string): number {
   return 1 - levenshtein(a, b) / maxLen;
 }
 
-export function parseVoiceIntent(rawText: string): ParsedVoiceIntent {
+export function parseVoiceIntent(rawText: string, options?: ParseVoiceOptions): ParsedVoiceIntent {
   const normalized = normalizeVoiceText(rawText);
   const cleaned = stripFillers(normalized) || normalized;
 
@@ -706,6 +875,37 @@ export function parseVoiceIntent(rawText: string): ParsedVoiceIntent {
   }
 
   const tokens = cleaned.split(' ');
+  const allTokens = normalized.split(' ');
+  const hasHologramMention = /\b(hologram|proyektor|projector|holo)\b/.test(normalized);
+  const hasExplicitNavVerb = /\b(pergi|jalan|pindah|menuju|turun|naik|teleport|kembali)\b/.test(normalized);
+  const matchedEquipIntent = matchHologramEquipment(allTokens, normalized);
+
+  // Direct high-confidence resolution when specifying equipment on the Hologram Projector,
+  // or naming equipment while already inside the Hologram Projector view (without Floor 1 nav verbs).
+  if (matchedEquipIntent) {
+    const shouldRouteToHologram =
+      hasHologramMention ||
+      (Boolean(options?.hologramActive) &&
+        !hasExplicitNavVerb &&
+        !normalized.includes('milestone') &&
+        !normalized.includes('chrome') &&
+        !normalized.includes('peta'));
+    if (shouldRouteToHologram) {
+      const equipDef = VOICE_INTENT_REGISTRY.find((d) => d.id === matchedEquipIntent);
+      if (equipDef) {
+        return {
+          matched: true,
+          intentId: equipDef.id,
+          confidence: hasHologramMention ? 0.98 : 0.95,
+          normalizedText: normalized,
+          actionLabel_id: equipDef.label_id,
+          actionLabel_en: equipDef.label_en,
+          suggestions: [],
+        };
+      }
+    }
+  }
+
   let bestDef: VoiceIntentDefinition | null = null;
   let bestScore = 0;
 

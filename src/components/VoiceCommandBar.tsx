@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { Language } from '../types/elban';
-import { VoiceSensorStatus } from '../hooks/useVoiceCommands';
+import { VoiceEngineMode, VoiceSensorStatus } from '../hooks/useVoiceCommands';
 import {
   ParsedVoiceIntent,
   VOICE_INTENT_REGISTRY,
@@ -24,12 +24,16 @@ interface VoiceCommandBarProps {
   listening: boolean;
   micActive: boolean;
   micLevel: number;
+  transcribing?: boolean;
+  engineMode?: VoiceEngineMode;
   status: VoiceSensorStatus;
   transcript: string;
   lastResult: ParsedVoiceIntent | null;
   errorMsg: string | null;
   panelOpen: boolean;
+  hologramActive?: boolean;
   onToggleListening: () => void;
+  onFlushRecordedSpeech?: () => void;
   onClosePanel: () => void;
   onSubmitTextCommand: (text: string) => void;
 }
@@ -56,18 +60,36 @@ const QUICK_FEATURED_IDS = [
   'GOTO_CONSOLE',
 ] as const;
 
+const HOLOGRAM_QUICK_IDS = [
+  'HOLOGRAM_EQUIP_PAS',
+  'HOLOGRAM_EQUIP_XRAY',
+  'HOLOGRAM_EQUIP_WTMD',
+  'HOLOGRAM_EQUIP_PABX',
+  'HOLOGRAM_EQUIP_FIDS',
+  'HOLOGRAM_EQUIP_CCTV',
+  'HOLOGRAM_EQUIP_SWITCH',
+  'HOLOGRAM_EQUIP_UPS',
+  'HOLOGRAM_SCALE',
+  'HOLOGRAM_LABELS_TOGGLE',
+  'HOLOGRAM_DISCONNECT',
+] as const;
+
 export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
   lang,
   supported,
   listening,
   micActive,
   micLevel,
+  transcribing = false,
+  engineMode = 'speech',
   status,
   transcript,
   lastResult,
   errorMsg,
   panelOpen,
+  hologramActive = false,
   onToggleListening,
+  onFlushRecordedSpeech,
   onClosePanel,
   onSubmitTextCommand,
 }) => {
@@ -91,9 +113,10 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
     setTextInput('');
   };
 
-  const featuredCommands = QUICK_FEATURED_IDS.map((id) =>
-    VOICE_INTENT_REGISTRY.find((item) => item.id === id)
-  ).filter((item): item is VoiceIntentDefinition => Boolean(item));
+  const activeQuickIds = hologramActive ? HOLOGRAM_QUICK_IDS : QUICK_FEATURED_IDS;
+  const featuredCommands = activeQuickIds
+    .map((id) => VOICE_INTENT_REGISTRY.find((item) => item.id === id))
+    .filter((item): item is VoiceIntentDefinition => Boolean(item));
 
   const borderTone =
     status === 'executed'
@@ -104,8 +127,12 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
           ? 'border-[#FFDB00]/75'
           : 'border-[#525252]';
 
+  const containerPositionClass = hologramActive
+    ? 'fixed top-[68px] left-1/2 -translate-x-1/2 lg:left-4 lg:translate-x-0 z-25 w-[min(640px,94vw)] lg:w-[min(560px,calc(100vw-475px))]'
+    : 'fixed top-[68px] left-1/2 -translate-x-1/2 z-25 w-[min(680px,94vw)]';
+
   return (
-    <div className="fixed top-[68px] left-1/2 -translate-x-1/2 z-25 w-[min(680px,94vw)]">
+    <div className={containerPositionClass}>
       <div
         className={`bg-[#222630]/96 border ${borderTone} rounded-2xl shadow-2xl px-3.5 py-2.5 text-[#F5F3EE]`}
       >
@@ -142,15 +169,19 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
                           : 'bg-slate-700/70 text-slate-300'
                   }`}
                 >
-                  {listening
-                    ? lang === 'id' ? 'MENDENGARKAN (id-ID)' : 'LISTENING (id-ID)'
-                    : status === 'executed'
-                      ? lang === 'id' ? 'AKSI DIJALANKAN' : 'ACTION EXECUTED'
-                      : status === 'fallback'
-                        ? lang === 'id' ? 'SARAN PERINTAH' : 'COMMAND SUGGESTIONS'
-                        : status === 'error'
-                          ? lang === 'id' ? 'MODE TEKS / FALLBACK' : 'TEXT FALLBACK'
-                          : lang === 'id' ? 'KONTROL SUARA SIAP' : 'VOICE CONTROL READY'}
+                  {transcribing
+                    ? lang === 'id' ? 'MEMPROSES SUARA...' : 'PROCESSING VOICE...'
+                    : listening
+                      ? engineMode === 'recorder'
+                        ? lang === 'id' ? 'MENDENGARKAN (MIC AI)' : 'LISTENING (AI MIC)'
+                        : lang === 'id' ? 'MENDENGARKAN (id-ID)' : 'LISTENING (id-ID)'
+                      : status === 'executed'
+                        ? lang === 'id' ? 'AKSI DIJALANKAN' : 'ACTION EXECUTED'
+                        : status === 'fallback'
+                          ? lang === 'id' ? 'SARAN PERINTAH' : 'COMMAND SUGGESTIONS'
+                          : status === 'error'
+                            ? lang === 'id' ? 'MODE TEKS / FALLBACK' : 'TEXT FALLBACK'
+                            : lang === 'id' ? 'KONTROL SUARA SIAP' : 'VOICE CONTROL READY'}
                 </span>
 
                 {listening && (
@@ -190,6 +221,12 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
               <div className="text-xs text-[#E6E3DC] mt-0.5 truncate">
                 {errorMsg ? (
                   <span className="text-amber-200">{errorMsg}</span>
+                ) : transcribing ? (
+                  <span className="text-sky-300 font-medium">
+                    {lang === 'id'
+                      ? 'Mengenali perintah suara Anda dari mikrofon...'
+                      : 'Recognizing your spoken command from microphone...'}
+                  </span>
                 ) : transcript ? (
                   <span>
                     <span className="text-[#9E9B93] mr-1">
@@ -199,9 +236,13 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
                   </span>
                 ) : listening ? (
                   <span className="text-[#D6D3CB]">
-                    {lang === 'id'
-                      ? 'Mikrofon aktif — silakan bicara: "Nyalakan lampu", "Naik ke lantai 2", "Ajak saya keliling"'
-                      : 'Microphone active — speak now: "Nyalakan lampu", "Naik ke lantai 2", "Ajak saya keliling"'}
+                    {hologramActive
+                      ? lang === 'id'
+                        ? 'Mode suara Hologram aktif — ucapkan: "Tampilkan PAS pada proyektor hologram", "Tampilkan X-Ray", "FIDS", "CCTV"'
+                        : 'Hologram voice active — say: "Tampilkan PAS pada proyektor hologram", "X-Ray", "FIDS", "CCTV"'
+                      : lang === 'id'
+                        ? 'Mikrofon aktif — silakan bicara: "Nyalakan lampu", "Naik ke lantai 2", "Ajak saya keliling"'
+                        : 'Microphone active — speak now: "Nyalakan lampu", "Naik ke lantai 2", "Ajak saya keliling"'}
                   </span>
                 ) : (
                   <span className="text-[#BDBAB2]">
@@ -219,6 +260,22 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {listening && micActive && onFlushRecordedSpeech && (
+              <button
+                type="button"
+                onClick={onFlushRecordedSpeech}
+                disabled={transcribing}
+                title={
+                  lang === 'id'
+                    ? 'Proses suara yang baru diucapkan sekarang'
+                    : 'Process spoken audio immediately'
+                }
+                className="px-2 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-55 text-[#0f172a] text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Send className="w-3 h-3" />
+                <span>{lang === 'id' ? 'Kirim Suara' : 'Send Voice'}</span>
+              </button>
+            )}
             {supported && !listening && (
               <button
                 type="button"
@@ -282,9 +339,13 @@ export const VoiceCommandBar: React.FC<VoiceCommandBarProps> = ({
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
                 placeholder={
-                  lang === 'id'
-                    ? 'Ketik perintah (mis: "Nyalakan lampu", "Naik ke lantai 2", "Pergi ke PAS", "Ajak saya keliling")'
-                    : 'Type command (e.g. "Nyalakan lampu", "Naik ke lantai 2", "Pergi ke PAS")'
+                  hologramActive
+                    ? lang === 'id'
+                      ? 'Ucapkan/ketik: "Tampilkan PAS pada proyektor hologram", "Tampilkan X-Ray", "FIDS", "UPS"'
+                      : 'Speak/type: "Tampilkan PAS pada proyektor hologram", "Tampilkan X-Ray", "FIDS", "UPS"'
+                    : lang === 'id'
+                      ? 'Ketik perintah (mis: "Nyalakan lampu", "Naik ke lantai 2", "Pergi ke PAS", "Ajak saya keliling")'
+                      : 'Type command (e.g. "Nyalakan lampu", "Naik ke lantai 2", "Pergi ke PAS")'
                 }
                 className="flex-1 min-w-0 bg-[#171a22] border border-[#434959] focus:border-[#FFDB00] rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-[#8e93a2] outline-none"
               />

@@ -144,6 +144,9 @@ export default function App() {
   const langRef = useRef<Language>(lang);
   langRef.current = lang;
   const toastTimerRef = useRef<number | null>(null);
+  const hologramFocusModeRef = useRef(false);
+  const hologramHudOpenRef = useRef(false);
+  const voiceStartListeningRef = useRef<() => void>(() => {});
 
   // Persist progress to localStorage
   useEffect(() => {
@@ -186,12 +189,25 @@ export default function App() {
           setVideotronFocusMode(focused);
         },
         onHologramFocusChange: (focused) => {
+          const wasFocused = hologramFocusModeRef.current;
+          hologramFocusModeRef.current = focused;
           setHologramFocusMode(focused);
-          if (focused) setHologramHudOpen(true);
+          if (focused) {
+            setHologramHudOpen(true);
+            hologramHudOpenRef.current = true;
+            if (!wasFocused) {
+              voiceStartListeningRef.current();
+            }
+          }
         },
         onOpenHologramHud: () => {
+          const wasOpen = hologramFocusModeRef.current || hologramHudOpenRef.current;
           setHologramHudOpen(true);
+          hologramHudOpenRef.current = true;
           useMezzanineStore.getState().setDrawerOpen(true);
+          if (!wasOpen) {
+            voiceStartListeningRef.current();
+          }
         },
         onIntroStateChange: (playing) => {
           setIntroPlaying(playing);
@@ -480,6 +496,12 @@ export default function App() {
           setHologramHudOpen(true);
           useMezzanineStore.getState().setDrawerOpen(true, 'inventory');
           sceneCtrlRef.current?.focusHologramStation('l2_overview');
+          voiceStartListeningRef.current();
+          break;
+        case 'HOLOGRAM_EXIT':
+          setHologramHudOpen(false);
+          useMezzanineStore.getState().setDrawerOpen(false);
+          sceneCtrlRef.current?.exitHologramFocus();
           break;
         case 'HOLOGRAM_SCALE':
           setHologramHudOpen(true);
@@ -526,10 +548,16 @@ export default function App() {
     [handleSetAllLights, showZoneToast]
   );
 
+  const isHologramVoiceActive = hologramFocusMode || hologramHudOpen;
+  hologramFocusModeRef.current = hologramFocusMode;
+  hologramHudOpenRef.current = hologramHudOpen;
+
   const voice = useVoiceCommands({
     lang,
+    hologramActive: isHologramVoiceActive,
     onExecuteIntent: dispatchVoiceIntent,
   });
+  voiceStartListeningRef.current = voice.startListening;
 
   // Keyboard shortcuts: 'H' toggle bottom dock, 'N' toggle Day/Night Mode, 'V' toggle Voice Sensor, '1'/'2'/'M' switch floor
   useEffect(() => {
@@ -700,12 +728,16 @@ export default function App() {
           listening={voice.listening}
           micActive={voice.micActive}
           micLevel={voice.micLevel}
+          transcribing={voice.transcribing}
+          engineMode={voice.engineMode}
           status={voice.status}
           transcript={voice.transcript}
           lastResult={voice.lastResult}
           errorMsg={voice.errorMsg}
           panelOpen={voice.panelOpen}
+          hologramActive={isHologramVoiceActive}
           onToggleListening={voice.toggleListening}
+          onFlushRecordedSpeech={voice.flushRecordedSpeech}
           onClosePanel={() => {
             voice.stopListening();
             voice.setPanelOpen(false);
@@ -1558,6 +1590,7 @@ export default function App() {
                           setHologramHudOpen(true);
                           useMezzanineStore.getState().setDrawerOpen(true, 'inventory');
                           sceneCtrlRef.current?.focusHologramStation('l2_overview');
+                          voice.startListening();
                         }
                       }}
                       className={`px-2.5 py-1 rounded-md border text-xs font-bold shadow-md flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
@@ -1702,11 +1735,15 @@ export default function App() {
               <MezzanineCommandHUD
                 lang={lang}
                 hologramFocusMode={hologramFocusMode}
+                onActivateVoice={voice.startListening}
                 onSelectPreset={(presetId) => {
                   setViewMode('3d');
                   setInspectedTarget(null);
                   setHologramHudOpen(true);
                   sceneCtrlRef.current?.focusHologramStation(presetId);
+                  if (presetId !== 'l1_videotron') {
+                    voice.startListening();
+                  }
                 }}
                 onExitFocus={() => {
                   sceneCtrlRef.current?.exitHologramFocus();
